@@ -19,26 +19,29 @@ typedef struct {
     double direct, gamma, total, neutron_flux, photon_flux;
 } scores_t;
 
-static void random_ray(size_t shells, uint64_t seed, scores_t* out) {
+static void random_ray(size_t shells, uint64_t seed, int overlay, scores_t* out) {
     alea_system_t* sys = alea_create();
     ASSERT(sys);
     int material = alea_add_material(sys, 1);
     ASSERT(material >= 0);
     int inner = -1;
-    double volumes[fine], source[2*fine] = {0}, previous = 0;
+    double cuts[fine], volumes[fine], source[2*fine] = {0}, previous = 0;
     size_t map[fine] = {0};
     for (size_t i = 0; i < shells; ++i) {
         double r = radius*(i+1)/shells;
-        int outer = alea_sphere_surface(sys, (int)i+1, 0, 0, 0, r);
-        ASSERT(outer >= 0);
-        alea_node_id_t region = alea_halfspace(sys, outer, -1);
-        if (inner >= 0)
-            region = alea_intersection(sys, region, alea_halfspace(sys, inner, 1));
-        ASSERT_EQ(alea_add_cell(sys, (int)i+1, region, material, -1, 0), i);
+        cuts[i] = r;
+        if (!overlay || i+1 == shells) {
+            int outer = alea_sphere_surface(sys, (int)i+1, 0, 0, 0, r);
+            ASSERT(outer >= 0);
+            alea_node_id_t region = alea_halfspace(sys, outer, -1);
+            if (inner >= 0)
+                region = alea_intersection(sys, region, alea_halfspace(sys, inner, 1));
+            ASSERT_EQ(alea_add_cell(sys, (int)i+1, region, material, -1, 0), overlay ? 0 : i);
+            inner = outer;
+        }
         double enclosed = 4*acos(-1.0)*r*r*r/3;
         volumes[i] = enclosed - previous;
         previous = enclosed;
-        inner = outer;
         source[2*i] = 1;
     }
     const alea_mg_coupled_material_t blocks = {
@@ -47,7 +50,16 @@ static void random_ray(size_t shells, uint64_t seed, scores_t* out) {
         .prompt_production = (double[]){1.2}, .prompt_transfer = (double[]){1.08}
     };
     alea_mg_coupled_t* model = NULL;
-    ASSERT_EQ(alea_mg_coupled_create(1, 1, 0, &blocks, 1, map, shells, &model), ALEA_OK);
+    if (overlay) {
+        const alea_mg_source_mesh_t mesh = {
+            .kind = ALEA_MG_MESH_SPHERE, .cut_count = shells-1, .cuts = cuts
+        };
+        ASSERT_EQ(alea_mg_coupled_create_meshed(1, 1, 0, &blocks, 1, map, &mesh, 1, &model),
+                  ALEA_OK);
+    } else {
+        ASSERT_EQ(alea_mg_coupled_create(1, 1, 0, &blocks, 1, map, shells, &model), ALEA_OK);
+    }
+    ASSERT_EQ(alea_mg_coupled_region_count(model), shells);
     const alea_coupled_detector_t detector = {
         .aperture = aperture, .max_distance = cutoff, .volumes = volumes, .response = response
     };
@@ -72,6 +84,7 @@ static void random_ray(size_t shells, uint64_t seed, scores_t* out) {
         out->neutron_flux += volumes[i]*flux[2*i]/previous;
         out->photon_flux += volumes[i]*flux[2*i+1]/previous;
     }
+    ASSERT_EQ(alea_cell_count(sys), overlay ? 1 : shells);
     alea_mg_coupled_destroy(model);
     alea_destroy(sys);
     ASSERT_NEAR(out->direct + out->gamma, out->total, 1e-9);
@@ -121,8 +134,17 @@ TEST(mg_independent_sphere_transport) {
     double coarse = 0, refined = 0;
     for (int i = 0; i < repeats; ++i) {
         scores_t a, b;
-        random_ray(1, 3001+i, &a);
-        random_ray(fine, 3001+i, &b);
+        random_ray(1, 3001+i, 0, &a);
+        random_ray(fine, 3001+i, 1, &b);
+        if (!i) {
+            scores_t csg;
+            random_ray(fine, 3001+i, 0, &csg);
+            if (alea_test_current_failed) return;
+            ASSERT_NEAR(b.gamma, csg.gamma, 1e-10);
+            ASSERT_NEAR(b.total, csg.total, 1e-10);
+            ASSERT_NEAR(b.neutron_flux, csg.neutron_flux, 1e-10);
+            ASSERT_NEAR(b.photon_flux, csg.photon_flux, 1e-10);
+        }
         if (alea_test_current_failed) return;
         ASSERT_NEAR(a.direct, exact, 1e-11);
         ASSERT_NEAR(b.direct, exact, 1e-11);

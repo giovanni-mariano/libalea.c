@@ -534,3 +534,39 @@ This motivates source mesh refinement in D024.
 The sphere isolates spatial and sampling errors for identical synthetic
 group data. It does not validate evaluated nuclear data, toroidal geometry,
 or a collimated tokamak camera.
+
+## D024 Subdivide coupled source regions independently of CSG
+
+2026-12-13 · Implements the first spatial refinement step after D023
+
+[alea_mg_coupled_create_meshed](../include/alea_multigroup.h) accepts one
+material index and one optional subdivision per CSG cell. Supply a mesh
+array with zero cuts for cells that stay intact. The model copies the cuts
+and shares the material matrix across all bins of each cell. The original
+constructor still uses one region per cell.
+
+Choose one coordinate per cell in cm. Cartesian cuts form parallel slabs.
+Radial cuts form concentric spherical shells or cylindrical shells around
+an axis parallel to z. CSG boundaries clip each bin. Source regions are
+numbered in cell index order, then by increasing coordinate. Each cell has
+one more region than cuts. Use `alea_mg_coupled_region_count` to size the
+outputs. A region can include disconnected pieces of a cell.
+
+[Sampled chords](../src/transport/random_ray.c) and [aperture rays](../src/transport/diagnostics.c)
+use the same [segment splitter](../src/transport/source_mesh.c). Retain
+repeated visits to a bin in physical travel order. Replay the split tracks
+for adjoint and product sweeps. Supply actual clipped volumes to normalize
+Green coefficients. Sampled volumes still define the discrete transpose.
+The solver rejects any region missed by the chord set, including empty bins.
+
+The [D023 benchmark](../tests/integration/test_mg_reference.c) now uses
+nine radial cuts in a single cell. With seed 3001, its mean fluxes and
+detector rates match ten explicit CSG cells within 1e-10. Across the four
+seeds the secondary rate is 0.561505 counts/s. [Slab and cylinder tests](../tests/integration/test_source_regions.c)
+check asymmetric P1 transfer, nonuniform emissivity, weighted reciprocity,
+Green folding, contribution maps and the two visits to an outer annulus.
+
+This first interface supports the coupled solver and detector. A single
+coordinate cannot resolve simultaneous radial, vertical and toroidal
+variation. Multidimensional meshes, automated clipped volumes and
+hierarchical CSG instances remain open.

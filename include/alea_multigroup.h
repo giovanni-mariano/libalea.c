@@ -61,6 +61,40 @@ alea_error_t alea_mg_coupled_create(size_t neutron_groups, size_t photon_groups,
     const size_t* region_material, size_t region_count, alea_mg_coupled_t** out);
 void alea_mg_coupled_destroy(alea_mg_coupled_t* model);
 
+/** Local source coordinates in cm. X, Y and Z use the corresponding
+ * Cartesian coordinate relative to center. SPHERE uses distance to center.
+ * CYLINDER_Z uses distance to the z-parallel axis through center. */
+typedef enum {
+    ALEA_MG_MESH_X, ALEA_MG_MESH_Y, ALEA_MG_MESH_Z,
+    ALEA_MG_MESH_SPHERE, ALEA_MG_MESH_CYLINDER_Z
+} alea_mg_mesh_kind_t;
+
+typedef struct {
+    alea_mg_mesh_kind_t kind;
+    double center[3];
+    size_t cut_count;
+    const double* cuts;
+} alea_mg_source_mesh_t;
+
+/** Create a coupled model with an independent subdivision of each CSG cell.
+ * Supply one material index (SIZE_MAX for void) and one mesh per cell in
+ * cell index order. Zero cuts leaves a cell intact. Otherwise provide finite
+ * center coordinates and strictly increasing cuts in cm, positive for radii.
+ * Each cell contributes cut_count+1 regions in order of increasing coordinate.
+ * A point on a cut belongs to the higher bin. The cell clips the outer bins.
+ * Arrays are copied. Materials are shared across regions of the same cell.
+ *
+ * Size all coupled solver arrays by the returned model's region count.
+ * Supply physical volumes of the clipped regions to detector calls. Choose
+ * cuts inside the cell. An empty or unsampled region fails the solve with
+ * ALEA_ERR_INVALID_STATE. This constructor does not modify the CSG system.
+ */
+alea_error_t alea_mg_coupled_create_meshed(size_t neutron_groups, size_t photon_groups,
+    size_t order, const alea_mg_coupled_material_t* materials, size_t material_count,
+    const size_t* cell_material, const alea_mg_source_mesh_t* meshes,
+    size_t cell_count, alea_mg_coupled_t** out);
+size_t alea_mg_coupled_region_count(const alea_mg_coupled_t* model);
+
 #ifdef __cplusplus
 }
 #endif

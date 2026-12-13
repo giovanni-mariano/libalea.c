@@ -154,12 +154,8 @@ static bool pack_coupled_material(const alea_mg_coupled_t* model,
     return true;
 }
 
-alea_error_t alea_mg_coupled_create(size_t neutron_groups, size_t photon_groups,
-    size_t order, const alea_mg_coupled_material_t* materials, size_t material_count,
-    const size_t* region_material, size_t region_count, alea_mg_coupled_t** out) {
-    if (!out) return ALEA_ERR_NULL_ARG;
-    *out = NULL;
-    if (!region_material || (material_count && !materials)) return ALEA_ERR_NULL_ARG;
+static alea_error_t coupled_dimensions(size_t neutron_groups, size_t photon_groups,
+    size_t order, size_t material_count, size_t region_count, size_t* material_values) {
     if (!neutron_groups || !photon_groups || order > 32 || !region_count)
         return ALEA_ERR_INVALID_ARG;
 
@@ -168,10 +164,25 @@ alea_error_t alea_mg_coupled_create(size_t neutron_groups, size_t photon_groups,
     size_t max_values = SIZE_MAX/sizeof(double);
     if (groups > max_values || groups > (max_values - groups)/groups/(order + 1) ||
         region_count > max_values/groups || region_count > SIZE_MAX/sizeof(alea_mg_material_t) ||
-        region_count > SIZE_MAX/sizeof(*region_material) || material_count > SIZE_MAX/sizeof(*materials))
+        region_count > SIZE_MAX/sizeof(size_t) || material_count > SIZE_MAX/sizeof(alea_mg_coupled_material_t))
         return ALEA_ERR_OVERFLOW;
-    size_t material_values = groups + (order + 1)*groups*groups;
-    if (material_count > max_values/material_values) return ALEA_ERR_OVERFLOW;
+    size_t values = groups + (order + 1)*groups*groups;
+    if (material_count > max_values/values) return ALEA_ERR_OVERFLOW;
+    if (material_values) *material_values = values;
+    return ALEA_OK;
+}
+
+alea_error_t alea_mg_coupled_create(size_t neutron_groups, size_t photon_groups,
+    size_t order, const alea_mg_coupled_material_t* materials, size_t material_count,
+    const size_t* region_material, size_t region_count, alea_mg_coupled_t** out) {
+    if (!out) return ALEA_ERR_NULL_ARG;
+    *out = NULL;
+    if (!region_material || (material_count && !materials)) return ALEA_ERR_NULL_ARG;
+    size_t material_values;
+    alea_error_t err = coupled_dimensions(neutron_groups, photon_groups, order,
+        material_count, region_count, &material_values);
+    if (err != ALEA_OK) return err;
+    size_t groups = neutron_groups + photon_groups;
 
     for (size_t r = 0; r < region_count; ++r) {
         size_t index = region_material[r];
@@ -184,6 +195,7 @@ alea_error_t alea_mg_coupled_create(size_t neutron_groups, size_t photon_groups,
     model->photon_groups = photon_groups;
     model->order = order;
     model->region_count = region_count;
+    model->cell_count = region_count;
     model->regions = calloc(region_count, sizeof(*model->regions));
     model->excess = calloc(region_count*groups, sizeof(*model->excess));
     if (material_count)
@@ -217,8 +229,108 @@ alea_error_t alea_mg_coupled_create(size_t neutron_groups, size_t photon_groups,
     return ALEA_OK;
 }
 
+static bool valid_source_mesh(const alea_mg_source_mesh_t* mesh) {
+    if (!mesh->cut_count) return true;
+    if (!mesh->cuts || !isfinite(mesh->center[0]) || !isfinite(mesh->center[1]) ||
+        !isfinite(mesh->center[2]))
+        return false;
+
+    switch (mesh->kind) {
+    case ALEA_MG_MESH_X:
+    case ALEA_MG_MESH_Y:
+    case ALEA_MG_MESH_Z:
+        break;
+    case ALEA_MG_MESH_SPHERE:
+    case ALEA_MG_MESH_CYLINDER_Z:
+        if (!(mesh->cuts[0] > 0.0)) return false;
+        break;
+    default:
+        return false;
+    }
+
+    for (size_t i = 0; i < mesh->cut_count; ++i) {
+        if (!isfinite(mesh->cuts[i]) || (i && mesh->cuts[i] <= mesh->cuts[i - 1]))
+            return false;
+    }
+    return true;
+}
+
+alea_error_t alea_mg_coupled_create_meshed(size_t neutron_groups, size_t photon_groups,
+    size_t order, const alea_mg_coupled_material_t* materials, size_t material_count,
+    const size_t* cell_material, const alea_mg_source_mesh_t* meshes,
+    size_t cell_count, alea_mg_coupled_t** out) {
+    if (!out) return ALEA_ERR_NULL_ARG;
+    *out = NULL;
+    if (!cell_material || !meshes || (material_count && !materials)) return ALEA_ERR_NULL_ARG;
+
+    alea_error_t err = coupled_dimensions(neutron_groups, photon_groups, order,
+        material_count, cell_count, NULL);
+    if (err != ALEA_OK) return err;
+    if (cell_count > SIZE_MAX/sizeof(*meshes)) return ALEA_ERR_OVERFLOW;
+
+    size_t region_count = cell_count;
+    for (size_t c = 0; c < cell_count; ++c) {
+        if (meshes[c].cut_count > SIZE_MAX - region_count) return ALEA_ERR_OVERFLOW;
+        region_count += meshes[c].cut_count;
+    }
+    err = coupled_dimensions(neutron_groups, photon_groups, order,
+        material_count, region_count, NULL);
+    if (err != ALEA_OK) return err;
+
+    for (size_t c = 0; c < cell_count; ++c) {
+        size_t index = cell_material[c];
+        if ((index != SIZE_MAX && index >= material_count) || !valid_source_mesh(&meshes[c]))
+            return ALEA_ERR_INVALID_ARG;
+    }
+
+    size_t* region_material = malloc(region_count*sizeof(*region_material));
+    if (!region_material) return ALEA_ERR_OUT_OF_MEMORY;
+    size_t region = 0;
+    for (size_t c = 0; c < cell_count; ++c) {
+        for (size_t i = 0; i <= meshes[c].cut_count; ++i)
+            region_material[region++] = cell_material[c];
+    }
+
+    alea_mg_coupled_t* model;
+    err = alea_mg_coupled_create(neutron_groups, photon_groups, order, materials,
+        material_count, region_material, region_count, &model);
+    free(region_material);
+    if (err != ALEA_OK) return err;
+
+    size_t cut_count = region_count - cell_count;
+    model->meshes = calloc(cell_count, sizeof(*model->meshes));
+    model->first_region = malloc(cell_count*sizeof(*model->first_region));
+    if (cut_count) model->cuts = malloc(cut_count*sizeof(*model->cuts));
+    if (!model->meshes || !model->first_region || (cut_count && !model->cuts)) {
+        alea_mg_coupled_destroy(model);
+        return ALEA_ERR_OUT_OF_MEMORY;
+    }
+    model->cell_count = cell_count;
+    region = 0;
+    size_t offset = 0;
+    for (size_t c = 0; c < cell_count; ++c) {
+        size_t count = meshes[c].cut_count;
+        model->first_region[c] = region;
+        region += count + 1;
+        if (!count) continue;
+        model->meshes[c] = meshes[c];
+        model->meshes[c].cuts = model->cuts + offset;
+        memcpy(model->cuts + offset, meshes[c].cuts, count*sizeof(*model->cuts));
+        offset += count;
+    }
+    *out = model;
+    return ALEA_OK;
+}
+
+size_t alea_mg_coupled_region_count(const alea_mg_coupled_t* model) {
+    return model ? model->region_count : 0;
+}
+
 void alea_mg_coupled_destroy(alea_mg_coupled_t* model) {
     if (!model) return;
+    free(model->cuts);
+    free(model->first_region);
+    free(model->meshes);
     free(model->storage);
     free(model->excess);
     free(model->regions);

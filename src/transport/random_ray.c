@@ -83,65 +83,102 @@ static alea_error_t sample_chords(const alea_random_ray_options_t* options,
     return ALEA_OK;
 }
 
-/* Batch tracing has one common distance limit. Clip each row to its own
- * chord before iterating and require continuous coverage, including void. */
+/* Both sampled chords and aperture rays use the same cell-to-region map.
+ * Split only the portion inside the requested flight distance. */
+alea_error_t alea_rr_trace_row(alea_system_t* sys, const alea_mg_coupled_t* model,
+    const alea_raycast_batch_result_t* batch, size_t ray, const double* origin,
+    const double* direction, double limit, double epsilon, alea_mg_emit_fn emit, void* context) {
+    const uint64_t* rows = alea_raycast_batch_ray_offsets(batch);
+    const double* enter = alea_raycast_batch_t_enter(batch);
+    const double* exit_t = alea_raycast_batch_t_exit(batch);
+    const int32_t* ids = alea_raycast_batch_cell_ids(batch);
+    double position = 0;
+    for (size_t j = rows[ray]; j < rows[ray+1] && position < limit; ++j) {
+        if (fabs(enter[j] - position) > epsilon) return ALEA_ERR_INVALID_STATE;
+        /* A rounded launch point can lie just outside a coincident surface. */
+        if (position == 0 && ids[j] < 0 && exit_t[j] <= epsilon) continue;
+        int cell = alea_cell_find(sys, ids[j]);
+        if (cell < 0 || (size_t)cell >= alea_cell_count(sys)) return ALEA_ERR_INVALID_STATE;
+        double end = fmin(exit_t[j], limit);
+        if (!(end > position)) return ALEA_ERR_INVALID_STATE;
+        alea_error_t error;
+        if (model && model->meshes)
+            error = alea_mg_split(&model->meshes[cell], model->first_region[cell],
+                                  origin, direction, position, end, emit, context);
+        else
+            error = emit(context, (size_t)cell, end - position);
+        if (error != ALEA_OK) return error;
+        position = end;
+        if (limit - position <= epsilon) break;
+    }
+    return position > 0 && limit - position <= epsilon ? ALEA_OK : ALEA_ERR_INVALID_STATE;
+}
+
+typedef struct {
+    size_t* indices;
+    double* lengths;
+    size_t count, capacity;
+} chord_segments_t;
+
+static alea_error_t append_chord(void* context, size_t region, double length) {
+    chord_segments_t* segments = context;
+    if (segments->count == segments->capacity) {
+        if (segments->capacity > SIZE_MAX / 2 / sizeof(double) ||
+            segments->capacity > SIZE_MAX / 2 / sizeof(size_t)) return ALEA_ERR_OVERFLOW;
+        size_t capacity = 2*segments->capacity;
+        size_t* indices = realloc(segments->indices, capacity*sizeof(*indices));
+        if (!indices) return ALEA_ERR_OUT_OF_MEMORY;
+        segments->indices = indices;
+        double* lengths = realloc(segments->lengths, capacity*sizeof(*lengths));
+        if (!lengths) return ALEA_ERR_OUT_OF_MEMORY;
+        segments->lengths = lengths;
+        segments->capacity = capacity;
+    }
+    segments->indices[segments->count] = region;
+    segments->lengths[segments->count++] = length;
+    return ALEA_OK;
+}
+
 static alea_error_t solve_tracks(alea_system_t* sys, const alea_raycast_batch_result_t* batch,
-    const double* chords, const double* directions, const alea_random_ray_options_t* options,
-    const alea_random_ray_problem_t* problem, alea_rr_solve_fn solve, void* context) {
+    const double* origins, const double* chords, const double* directions,
+    const alea_random_ray_options_t* options, const alea_random_ray_problem_t* problem,
+    const alea_mg_coupled_t* model, alea_rr_solve_fn solve, void* context) {
     size_t n = alea_raycast_batch_segment_count(batch);
     if (!n) return ALEA_ERR_INVALID_STATE;
     if (n > SIZE_MAX / sizeof(double) || n > SIZE_MAX / sizeof(size_t))
         return ALEA_ERR_OVERFLOW;
     uint64_t* offsets = malloc((options->ray_count + 1) * sizeof(*offsets));
-    size_t* indices = malloc(n * sizeof(*indices));
-    double* lengths = malloc(n * sizeof(*lengths));
+    chord_segments_t segments = {
+        .indices = malloc(n * sizeof(size_t)), .lengths = malloc(n * sizeof(double)),
+        .capacity = n
+    };
     alea_error_t error = ALEA_ERR_OUT_OF_MEMORY;
-    if (!offsets || !indices || !lengths) goto done;
-
-    const uint64_t* rows = alea_raycast_batch_ray_offsets(batch);
-    const double* enter = alea_raycast_batch_t_enter(batch);
-    const double* exit_t = alea_raycast_batch_t_exit(batch);
-    const int32_t* ids = alea_raycast_batch_cell_ids(batch);
-    const double epsilon = 1e-10 * options->radius;
-    size_t used = 0;
-    error = ALEA_ERR_INVALID_STATE;
+    if (!offsets || !segments.indices || !segments.lengths) goto done;
     offsets[0] = 0;
     for (size_t i = 0; i < options->ray_count; ++i) {
-        double position = 0;
-        for (size_t j = rows[i]; j < rows[i+1] && position < chords[i]; ++j) {
-            if (fabs(enter[j] - position) > epsilon) goto done;
-            /* A rounded launch point can lie just outside a coincident surface. */
-            if (position == 0 && ids[j] < 0 && exit_t[j] <= epsilon) continue;
-            int index = alea_cell_find(sys, ids[j]);
-            if (index < 0 || (size_t)index >= problem->region_count) goto done;
-            double end = fmin(exit_t[j], chords[i]);
-            if (!(end > position)) goto done;
-            indices[used] = (size_t)index;
-            lengths[used++] = end - position;
-            position = end;
-            if (chords[i] - position <= epsilon) break;
-        }
-        if (chords[i] - position > epsilon || position == 0) goto done;
-        offsets[i+1] = used;
+        error = alea_rr_trace_row(sys, model, batch, i, origins+3*i, directions+3*i,
+            chords[i], 1e-10 * options->radius, append_chord, &segments);
+        if (error != ALEA_OK) goto done;
+        offsets[i+1] = segments.count;
     }
     /* With 4pi-scaled angular flux, the boundary measure per ray is
      * surface area times pi / (4pi N), i.e. projected area / N. */
     const alea_rr_tracks_t tracks = {
         .ray_count = options->ray_count, .offsets = offsets, .directions = directions,
-        .region_indices = indices, .lengths = lengths,
+        .region_indices = segments.indices, .lengths = segments.lengths,
         .weight = pi * options->radius * options->radius / options->ray_count
     };
     error = solve(&tracks, problem, options, context);
 done:
-    free(lengths);
-    free(indices);
+    free(segments.lengths);
+    free(segments.indices);
     free(offsets);
     return error;
 }
 
 alea_error_t alea_rr_with_tracks(alea_system_t* sys,
     const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
-    const double* excess, int materials_validated, alea_rr_solve_fn solve, void* context) {
+    const double* excess, const alea_mg_coupled_t* model, alea_rr_solve_fn solve, void* context) {
     size_t groups = problem->n_groups;
     if (!problem->materials || !problem->source) return ALEA_ERR_NULL_ARG;
     if (problem->order > ALEA_RANDOM_RAY_MAX_ORDER ||
@@ -157,7 +194,7 @@ alea_error_t alea_rr_with_tracks(alea_system_t* sys,
     for (int k = 0; k < 3; ++k)
         if (!isfinite(options->center[k])) return ALEA_ERR_INVALID_ARG;
     if (rays > SIZE_MAX / (7 * sizeof(double))) return ALEA_ERR_OVERFLOW;
-    alea_error_t error = validate_model(sys, problem, excess, materials_validated);
+    alea_error_t error = validate_model(sys, problem, excess, model != NULL);
     if (error != ALEA_OK) return error;
 
     double* origins = malloc(7 * rays * sizeof(double));
@@ -174,7 +211,7 @@ alea_error_t alea_rr_with_tracks(alea_system_t* sys,
             rays, 2*options->radius, &request, batch) != 0)
         error = ALEA_ERR_INVALID_STATE;
     if (error == ALEA_OK)
-        error = solve_tracks(sys, batch, chords, directions, options, problem,
+        error = solve_tracks(sys, batch, origins, chords, directions, options, problem, model,
                              solve, context);
     alea_raycast_batch_result_destroy(batch);
     free(origins);
@@ -202,20 +239,21 @@ static alea_error_t solve_flux(const alea_rr_tracks_t* tracks,
 static alea_error_t solve_multigroup(alea_system_t* sys,
     const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
     double* flux, double* volumes, alea_random_ray_result_t* result,
-    const double* excess, double* multiplication, size_t neutron_groups) {
+    const double* excess, double* multiplication, const alea_mg_coupled_t* model) {
     if (result) *result = (alea_random_ray_result_t){0};
     if (!sys || !problem || !options || !flux || !volumes || !result)
         return ALEA_ERR_NULL_ARG;
     size_t count = problem->region_count;
     size_t groups = problem->n_groups;
-    if (!groups || !count || count != alea_cell_count(sys)) return ALEA_ERR_INVALID_ARG;
+    if (!groups || !count || (model ? model->cell_count : count) != alea_cell_count(sys)) return ALEA_ERR_INVALID_ARG;
     if (count > SIZE_MAX / sizeof(double) / groups ||
         groups > SIZE_MAX / sizeof(double) / groups) return ALEA_ERR_OVERFLOW;
     memset(flux, 0, count * groups * sizeof(*flux));
     memset(volumes, 0, count * sizeof(*volumes));
-    rr_outputs_t outputs = {flux, volumes, result, excess, multiplication, neutron_groups};
+    rr_outputs_t outputs = {flux, volumes, result, excess, multiplication,
+                            model ? model->neutron_groups : 0};
     alea_error_t error = alea_rr_with_tracks(sys, problem, options, excess,
-        neutron_groups != 0, solve_flux, &outputs);
+        model, solve_flux, &outputs);
     if (error != ALEA_OK) {
         memset(flux, 0, count * groups * sizeof(*flux));
         memset(volumes, 0, count * sizeof(*volumes));
@@ -227,7 +265,7 @@ static alea_error_t solve_multigroup(alea_system_t* sys,
 alea_error_t alea_random_ray_multigroup(alea_system_t* sys,
     const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
     double* flux, double* volumes, alea_random_ray_result_t* result) {
-    return solve_multigroup(sys, problem, options, flux, volumes, result, NULL, NULL, 0);
+    return solve_multigroup(sys, problem, options, flux, volumes, result, NULL, NULL, NULL);
 }
 
 alea_error_t alea_random_ray_multigroup_production(alea_system_t* sys,
@@ -239,7 +277,7 @@ alea_error_t alea_random_ray_multigroup_production(alea_system_t* sys,
         if (result) *result = (alea_random_ray_result_t){0};
         return ALEA_ERR_NULL_ARG;
     }
-    return solve_multigroup(sys, problem, options, flux, volumes, result, excess, multiplication, 0);
+    return solve_multigroup(sys, problem, options, flux, volumes, result, excess, multiplication, NULL);
 }
 
 alea_error_t alea_random_ray_coupled(alea_system_t* sys, const alea_mg_coupled_t* model,
@@ -255,7 +293,7 @@ alea_error_t alea_random_ray_coupled(alea_system_t* sys, const alea_mg_coupled_t
         .order = model->order, .source = source, .adjoint = adjoint
     };
     return solve_multigroup(sys, &problem, options, flux, volumes, result,
-        model->excess, multiplication, model->neutron_groups);
+        model->excess, multiplication, model);
 }
 
 alea_error_t alea_random_ray_forward(alea_system_t* sys,

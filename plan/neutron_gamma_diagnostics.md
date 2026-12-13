@@ -208,7 +208,7 @@ Start with the independent [multigroup sphere reference](../tests/reference/mg_s
 and [radial quadrature](../tests/reference/radial_check.py) in D023.
 Use common group data to isolate transport error. Then proceed in this order.
 
-1. D024 will separate the source mesh from material cells. Keep region
+1. D024 separates the coupled source mesh from material cells. Keep region
    identities stable through forward, adjoint and aperture sweeps.
 2. D025 will estimate uncertainty across independent chord sets, including
    correlations between Green coefficients used in the same folded rate.

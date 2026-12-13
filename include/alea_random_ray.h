@@ -98,7 +98,9 @@ alea_error_t alea_random_ray_forward(alea_system_t* sys,
     alea_random_ray_result_t* result);
 
 /** Solve a coupled neutron and photon model with one sampled chord set.
- * Input and output use [region][N+P], neutron groups first. With adjoint=0
+ * Arrays use the source regions of the coupled model in cell then bin
+ * order. Supply volumes[region_count] for sampled volumes in cm^3.
+ * Source and flux use [region][N+P], neutron groups first. With adjoint=0
  * supply emission densities and receive scalar flux. With adjoint=1 supply
  * response coefficients and receive angular mean importance. Use identical
  * forward material data and chord options for both.

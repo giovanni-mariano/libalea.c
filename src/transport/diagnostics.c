@@ -14,9 +14,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-static alea_error_t validate_problem(alea_system_t* sys, const alea_direct_problem_t* p) {
+static alea_error_t validate_problem(alea_system_t* sys, const alea_direct_problem_t* p,
+    const alea_mg_coupled_t* model) {
     if (!p->materials || !p->volumes || !p->response) return ALEA_ERR_NULL_ARG;
-    if (!p->n_groups || !p->region_count || p->region_count != alea_cell_count(sys) ||
+    if (!p->n_groups || !p->region_count ||
+        (model ? model->cell_count : p->region_count) != alea_cell_count(sys) ||
         !isfinite(p->max_distance) || p->max_distance <= 0)
         return ALEA_ERR_INVALID_ARG;
     if (p->region_count > SIZE_MAX / sizeof(double) / p->n_groups)
@@ -46,7 +48,7 @@ typedef struct {
     alea_detector_result_t* result;
     const double* excess;
     double* multiplication;
-    size_t neutron_groups;
+    const alea_mg_coupled_t* model;
 } detector_run_t;
 
 typedef struct {
@@ -105,49 +107,43 @@ static alea_error_t score_ray(const detector_run_t* run, const double* direction
     return ALEA_OK;
 }
 
+typedef struct {
+    aperture_segment_t* data;
+    size_t count, capacity;
+} aperture_path_t;
+
+static alea_error_t append_aperture(void* context, size_t region, double length) {
+    aperture_path_t* path = context;
+    if (path->count == path->capacity) {
+        if (path->capacity > SIZE_MAX / 2 / sizeof(*path->data)) return ALEA_ERR_OVERFLOW;
+        size_t capacity = path->capacity ? 2*path->capacity : 16;
+        aperture_segment_t* data = realloc(path->data, capacity*sizeof(*data));
+        if (!data) return ALEA_ERR_OUT_OF_MEMORY;
+        path->data = data;
+        path->capacity = capacity;
+    }
+    path->data[path->count++] = (aperture_segment_t){.region = region, .length = length};
+    return ALEA_OK;
+}
+
 static alea_error_t score_batch(const detector_run_t* run,
-    const alea_raycast_batch_result_t* batch, const double* directions,
-    const double* weights, const double* forward_source, double* detector_moments) {
-    const alea_direct_problem_t* p = run->detector;
-    const uint64_t* offsets = alea_raycast_batch_ray_offsets(batch);
-    const int32_t* ids = alea_raycast_batch_cell_ids(batch);
-    const double* enter = alea_raycast_batch_t_enter(batch);
-    const double* exit_t = alea_raycast_batch_t_exit(batch);
-    const double epsilon = 1e-10 * p->max_distance;
+    const alea_raycast_batch_result_t* batch, const double* origins,
+    const double* directions, const double* weights, const double* forward_source,
+    double* detector_moments) {
+    const double limit = run->detector->max_distance;
     size_t rays = alea_raycast_batch_ray_count(batch);
-    size_t capacity = 0;
-    for (size_t i = 0; i < rays; ++i) {
-        size_t length = offsets[i+1] - offsets[i];
-        if (length > capacity) capacity = length;
-    }
-    if (!capacity) return ALEA_ERR_INVALID_STATE;
-    if (capacity > SIZE_MAX / sizeof(aperture_segment_t)) return ALEA_ERR_OVERFLOW;
-    aperture_segment_t* segments = malloc(capacity * sizeof(*segments));
-    if (!segments) return ALEA_ERR_OUT_OF_MEMORY;
-    alea_error_t error = ALEA_OK;
+    aperture_path_t path = {0};
+    alea_error_t error = ALEA_ERR_INVALID_STATE;
     for (size_t ray = 0; ray < rays; ++ray) {
-        double position = 0;
-        size_t count = 0;
-        error = ALEA_ERR_INVALID_STATE;
-        for (size_t j = offsets[ray]; j < offsets[ray+1]; ++j) {
-            if (fabs(enter[j] - position) > epsilon) goto done;
-            if (position == 0 && ids[j] < 0 && exit_t[j] <= epsilon) continue;
-            int region = alea_cell_find(run->sys, ids[j]);
-            if (region < 0 || (size_t)region >= p->region_count ||
-                !(exit_t[j] > position)) goto done;
-            segments[count++] = (aperture_segment_t){
-                .region = (size_t)region, .length = exit_t[j] - position
-            };
-            position = exit_t[j];
-            if (p->max_distance - position <= epsilon) break;
-        }
-        if (fabs(position - p->max_distance) > epsilon) goto done;
-        error = score_ray(run, directions + 3*ray, weights[ray], segments, count,
+        path.count = 0;
+        error = alea_rr_trace_row(run->sys, run->model, batch, ray, origins+3*ray,
+            directions+3*ray, limit, 1e-10*limit, append_aperture, &path);
+        if (error != ALEA_OK) break;
+        error = score_ray(run, directions + 3*ray, weights[ray], path.data, path.count,
                           forward_source, detector_moments);
-        if (error != ALEA_OK) goto done;
+        if (error != ALEA_OK) break;
     }
-done:
-    free(segments);
+    free(path.data);
     return error;
 }
 
@@ -204,7 +200,7 @@ static alea_error_t trace_aperture(const detector_run_t* run,
             if (error == ALEA_OK) error = ALEA_ERR_INVALID_STATE;
             goto done;
         }
-        error = score_batch(run, batch, directions, weights, forward_source, detector_moments);
+        error = score_batch(run, batch, origins, directions, weights, forward_source, detector_moments);
         if (error != ALEA_OK) goto done;
         start += count;
     }
@@ -230,7 +226,7 @@ done:
 alea_error_t alea_direct_green_row(alea_system_t* sys,
     const alea_direct_problem_t* p, double* row) {
     if (!sys || !p || !row) return ALEA_ERR_NULL_ARG;
-    alea_error_t error = validate_problem(sys, p);
+    alea_error_t error = validate_problem(sys, p, NULL);
     if (error != ALEA_OK) return error;
     const detector_run_t run = {.sys = sys, .detector = p, .direct = row};
     return trace_aperture(&run, NULL, NULL);
@@ -255,7 +251,7 @@ static alea_error_t solve_detector(const alea_rr_tracks_t* tracks,
     double* adjoint = fields + 2*entries;
     error = alea_rr_iterate_coupled(tracks, problem, options->max_iterations,
         options->tolerance, flux, volumes, &run->result->forward, NULL, forward,
-        run->excess, run->multiplication, run->neutron_groups);
+        run->excess, run->multiplication, run->model ? run->model->neutron_groups : 0);
     if (error != ALEA_OK || !run->result->forward.converged) goto done;
     error = trace_aperture(run, forward, detector);
     if (error != ALEA_OK) goto done;
@@ -269,7 +265,7 @@ static alea_error_t solve_detector(const alea_rr_tracks_t* tracks,
     reverse.adjoint = 1;
     error = alea_rr_iterate_coupled(tracks, &reverse, options->max_iterations,
         options->tolerance, flux, volumes, &run->result->adjoint, detector, adjoint,
-        NULL, NULL, run->neutron_groups);
+        NULL, NULL, run->model ? run->model->neutron_groups : 0);
     if (error != ALEA_OK || !run->result->adjoint.converged) goto done;
     for (size_t i = 0; i < count; ++i) {
         size_t r = i / p->n_groups;
@@ -291,11 +287,11 @@ static alea_error_t detector_response(alea_system_t* sys,
     const alea_direct_problem_t* detector, size_t order, const double* source,
     const alea_random_ray_options_t* options, double* direct, double* scattered,
     double* contribution, alea_detector_result_t* result,
-    const double* excess, double* multiplication, size_t neutron_groups) {
+    const double* excess, double* multiplication, const alea_mg_coupled_t* model) {
     if (result) *result = (alea_detector_result_t){0};
     if (!sys || !detector || !options || !source || !direct || !scattered ||
         !contribution || !result) return ALEA_ERR_NULL_ARG;
-    alea_error_t error = validate_problem(sys, detector);
+    alea_error_t error = validate_problem(sys, detector, model);
     if (error != ALEA_OK) return error;
     size_t count = detector->region_count * detector->n_groups;
     for (size_t i = 0; i < count; ++i)
@@ -309,12 +305,12 @@ static alea_error_t detector_response(alea_system_t* sys,
         .sys = sys, .detector = detector, .sphere = options, .order = order,
         .direct = direct, .scattered = scattered, .contribution = contribution,
         .result = result, .excess = excess, .multiplication = multiplication,
-        .neutron_groups = neutron_groups
+        .model = model
     };
     memset(scattered, 0, count * sizeof(double));
     memset(contribution, 0, count * sizeof(double));
     error = alea_rr_with_tracks(sys, &problem, options, excess,
-        neutron_groups != 0, solve_detector, &run);
+        model, solve_detector, &run);
     if (error != ALEA_OK || !result->forward.converged || !result->adjoint.converged) {
         memset(direct, 0, count * sizeof(double));
         memset(scattered, 0, count * sizeof(double));
@@ -330,7 +326,7 @@ alea_error_t alea_detector_response(alea_system_t* sys,
     const alea_random_ray_options_t* options, double* direct, double* scattered,
     double* contribution, alea_detector_result_t* result) {
     return detector_response(sys, detector, order, source, options, direct, scattered,
-        contribution, result, NULL, NULL, 0);
+        contribution, result, NULL, NULL, NULL);
 }
 
 alea_error_t alea_detector_response_production(alea_system_t* sys,
@@ -344,7 +340,7 @@ alea_error_t alea_detector_response_production(alea_system_t* sys,
         return ALEA_ERR_NULL_ARG;
     }
     return detector_response(sys, detector, order, source, options, direct, scattered,
-        contribution, result, excess, multiplication, 0);
+        contribution, result, excess, multiplication, NULL);
 }
 
 alea_error_t alea_detector_response_coupled(alea_system_t* sys,
@@ -362,5 +358,5 @@ alea_error_t alea_detector_response_coupled(alea_system_t* sys,
         .volumes = detector->volumes, .response = detector->response
     };
     return detector_response(sys, &problem, model->order, source, options, direct,
-        scattered, contribution, result, model->excess, multiplication, model->neutron_groups);
+        scattered, contribution, result, model->excess, multiplication, model);
 }

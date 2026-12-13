@@ -48,6 +48,9 @@ TEST(coupled_material_owns_and_reuses_packed_blocks) {
     ASSERT_EQ(model->photon_groups, P);
     ASSERT_EQ(model->order, L);
     ASSERT_EQ(model->region_count, 5);
+    ASSERT_EQ(alea_mg_coupled_region_count(model), 5);
+    ASSERT_EQ(model->cell_count, 5);
+    ASSERT(!model->meshes && !model->first_region && !model->cuts);
 
     const alea_mg_material_t* coupled = &model->regions[2];
     const alea_mg_material_t* uncoupled = &model->regions[0];
@@ -267,6 +270,169 @@ TEST(coupled_material_rejects_nonfinite_sums_and_dimension_overflow) {
     check_create_error(SIZE_MAX/2, 1, 32, &material, 1, &index, 1, ALEA_ERR_OVERFLOW);
     check_create_error(1, 2, 32, &material, SIZE_MAX/sizeof(material), &index, 1, ALEA_ERR_OVERFLOW);
     check_create_error(1, 2, 0, &material, 1, &index, SIZE_MAX/sizeof(alea_mg_material_t), ALEA_ERR_OVERFLOW);
+}
+
+TEST(coupled_material_meshed_expands_mapping_and_owns_cuts) {
+    struct inputs {
+        size_t mapping[6];
+        alea_mg_source_mesh_t meshes[6];
+        double cuts[7];
+    } *data = malloc(sizeof(*data));
+    ASSERT(data);
+    *data = (struct inputs){
+        .mapping = {0, SIZE_MAX, 1, 0, 1, SIZE_MAX},
+        .meshes = {
+            {.kind = ALEA_MG_MESH_X, .center = {1, 2, 3}, .cut_count = 2, .cuts = data->cuts},
+            {.kind = ALEA_MG_MESH_SPHERE, .center = {4, 5, 6}, .cut_count = 1, .cuts = data->cuts + 2},
+            {.kind = (alea_mg_mesh_kind_t)-1, .center = {NAN, INFINITY, NAN}, .cuts = data->cuts},
+            {.kind = ALEA_MG_MESH_CYLINDER_Z, .center = {-1, -2, -3}, .cut_count = 2, .cuts = data->cuts + 3},
+            {.kind = ALEA_MG_MESH_Y, .cut_count = 1, .cuts = data->cuts + 5},
+            {.kind = ALEA_MG_MESH_Z, .cut_count = 1, .cuts = data->cuts + 6},
+        },
+        .cuts = {-2, 0, 0.5, 1, 4, -3, 0},
+    };
+    const double zero = 0.0, one = 1.0, two = 2.0, excess = 0.25;
+    const alea_mg_coupled_material_t materials[] = {
+        {.neutron = {&one, &zero}, .photon = {&two, &zero}, .neutron_excess = &excess},
+        {.neutron = {&two, &zero}, .photon = {&one, &zero}, .photon_excess = &excess},
+    };
+    alea_mg_coupled_t* model = NULL;
+    ASSERT_EQ(alea_mg_coupled_create_meshed(1, 1, 0, materials, 2,
+        data->mapping, data->meshes, 6, &model), ALEA_OK);
+    ASSERT(model && model->meshes && model->cuts);
+    ASSERT(model->meshes != data->meshes && model->cuts != data->cuts);
+    free(data);
+
+    ASSERT_EQ(model->cell_count, 6);
+    ASSERT_EQ(alea_mg_coupled_region_count(model), 13);
+    const size_t first[] = {0, 3, 5, 6, 9, 11};
+    const size_t counts[] = {2, 1, 0, 2, 1, 1};
+    const alea_mg_mesh_kind_t kinds[] = {
+        ALEA_MG_MESH_X, ALEA_MG_MESH_SPHERE, ALEA_MG_MESH_X,
+        ALEA_MG_MESH_CYLINDER_Z, ALEA_MG_MESH_Y, ALEA_MG_MESH_Z,
+    };
+    const double centers[][3] = {{1, 2, 3}, {4, 5, 6}, {0}, {-1, -2, -3}, {0}, {0}};
+    const double cuts[] = {-2, 0, 0.5, 1, 4, -3, 0};
+    for (size_t c = 0; c < model->cell_count; ++c) {
+        ASSERT_EQ(model->first_region[c], first[c]);
+        const alea_mg_source_mesh_t* mesh = &model->meshes[c];
+        ASSERT_EQ(mesh->cut_count, counts[c]);
+        if (!counts[c]) {
+            ASSERT(!mesh->cuts);
+            continue;
+        }
+        ASSERT_EQ(mesh->kind, kinds[c]);
+        for (size_t axis = 0; axis < 3; ++axis)
+            ASSERT(mesh->center[axis] == centers[c][axis]);
+        size_t offset = first[c] - c;
+        ASSERT(mesh->cuts == model->cuts + offset);
+        for (size_t i = 0; i < counts[c]; ++i)
+            ASSERT(mesh->cuts[i] == cuts[offset + i]);
+    }
+
+    const alea_mg_material_t* first_material = &model->regions[0];
+    const alea_mg_material_t* second_material = &model->regions[5];
+    ASSERT(first_material->total && first_material->transfer);
+    ASSERT(second_material->total && second_material->transfer);
+    ASSERT(first_material->total[0] == one && second_material->total[0] == two);
+    ASSERT(first_material->total != second_material->total);
+    const alea_mg_material_t* expected[] = {
+        first_material, first_material, first_material, NULL, NULL, second_material,
+        first_material, first_material, first_material, second_material, second_material,
+        NULL, NULL,
+    };
+    for (size_t r = 0; r < model->region_count; ++r) {
+        const alea_mg_material_t* material = expected[r];
+        ASSERT(model->regions[r].total == (material ? material->total : NULL));
+        ASSERT(model->regions[r].transfer == (material ? material->transfer : NULL));
+        ASSERT(model->excess[r*2] == (material == first_material ? excess : 0.0));
+        ASSERT(model->excess[r*2 + 1] == (material == second_material ? excess : 0.0));
+    }
+    alea_mg_coupled_destroy(model);
+}
+
+TEST(coupled_material_meshed_accepts_all_unsplit_void_cells) {
+    const size_t mapping[] = {SIZE_MAX, SIZE_MAX};
+    const alea_mg_source_mesh_t meshes[] = {{0}, {0}};
+    alea_mg_coupled_t* model = NULL;
+    ASSERT_EQ(alea_mg_coupled_create_meshed(1, 1, 0, NULL, 0, mapping, meshes, 2, &model), ALEA_OK);
+    ASSERT_EQ(alea_mg_coupled_region_count(model), 2);
+    ASSERT_EQ(alea_mg_coupled_region_count(NULL), 0);
+    ASSERT(model->meshes && model->first_region && !model->cuts && !model->storage);
+    for (size_t c = 0; c < 2; ++c) {
+        ASSERT_EQ(model->first_region[c], c);
+        ASSERT(!model->meshes[c].cut_count && !model->meshes[c].cuts);
+        ASSERT(!model->regions[c].total && !model->regions[c].transfer);
+    }
+    alea_mg_coupled_destroy(model);
+}
+
+static void check_create_meshed_error(size_t neutron_groups, size_t photon_groups, size_t order,
+    const alea_mg_coupled_material_t* materials, size_t material_count,
+    const size_t* mapping, const alea_mg_source_mesh_t* meshes, size_t cell_count,
+    alea_error_t expected) {
+    alea_mg_coupled_t sentinel = {0};
+    alea_mg_coupled_t* model = &sentinel;
+    ASSERT_EQ(alea_mg_coupled_create_meshed(neutron_groups, photon_groups, order, materials,
+        material_count, mapping, meshes, cell_count, &model), expected);
+    ASSERT(!model);
+}
+
+TEST(coupled_material_meshed_rejects_invalid_inputs) {
+    const size_t vacuum = SIZE_MAX, index = 0;
+    const alea_mg_source_mesh_t empty = {0};
+    const alea_mg_coupled_material_t invalid_material = {0};
+    ASSERT_EQ(alea_mg_coupled_create_meshed(1, 1, 0, NULL, 0, &vacuum, &empty, 1, NULL),
+        ALEA_ERR_NULL_ARG);
+    check_create_meshed_error(1, 1, 0, NULL, 0, &vacuum, NULL, 1, ALEA_ERR_NULL_ARG);
+    check_create_meshed_error(1, 1, 0, NULL, 0, NULL, &empty, 1, ALEA_ERR_NULL_ARG);
+    check_create_meshed_error(1, 1, 0, NULL, 1, &index, &empty, 1, ALEA_ERR_NULL_ARG);
+    check_create_meshed_error(1, 1, 0, NULL, 0, &vacuum, &empty, 0, ALEA_ERR_INVALID_ARG);
+    check_create_meshed_error(0, 1, 0, NULL, 0, &vacuum, &empty, 1, ALEA_ERR_INVALID_ARG);
+    check_create_meshed_error(1, 0, 0, NULL, 0, &vacuum, &empty, 1, ALEA_ERR_INVALID_ARG);
+    check_create_meshed_error(1, 1, 33, NULL, 0, &vacuum, &empty, 1, ALEA_ERR_INVALID_ARG);
+    check_create_meshed_error(1, 1, 0, NULL, 0, &index, &empty, 1, ALEA_ERR_INVALID_ARG);
+    check_create_meshed_error(1, 1, 0, &invalid_material, 1, &index, &empty, 1, ALEA_ERR_INVALID_ARG);
+
+    const double good[] = {1, 2}, reversed[] = {2, 1}, equal[] = {1, 1};
+    const double nan_cut[] = {1, NAN}, infinite_cut[] = {1, INFINITY}, nonpositive[] = {-1, 0};
+    const alea_mg_source_mesh_t invalid[] = {
+        {.kind = ALEA_MG_MESH_X, .cut_count = 1},
+        {.kind = (alea_mg_mesh_kind_t)-1, .cut_count = 1, .cuts = good},
+        {.kind = ALEA_MG_MESH_Y, .center = {NAN, 1, 2}, .cut_count = 1, .cuts = good},
+        {.kind = ALEA_MG_MESH_Z, .center = {1, INFINITY, 2}, .cut_count = 1, .cuts = good},
+        {.kind = ALEA_MG_MESH_CYLINDER_Z, .center = {1, 2, -INFINITY}, .cut_count = 1, .cuts = good},
+        {.kind = ALEA_MG_MESH_X, .cut_count = 2, .cuts = reversed},
+        {.kind = ALEA_MG_MESH_X, .cut_count = 2, .cuts = equal},
+        {.kind = ALEA_MG_MESH_X, .cut_count = 2, .cuts = nan_cut},
+        {.kind = ALEA_MG_MESH_X, .cut_count = 2, .cuts = infinite_cut},
+        {.kind = ALEA_MG_MESH_SPHERE, .cut_count = 1, .cuts = nonpositive + 1},
+        {.kind = ALEA_MG_MESH_CYLINDER_Z, .cut_count = 2, .cuts = nonpositive},
+    };
+    for (size_t i = 0; i < sizeof(invalid)/sizeof(invalid[0]); ++i)
+        check_create_meshed_error(1, 1, 0, NULL, 0, &vacuum, &invalid[i], 1, ALEA_ERR_INVALID_ARG);
+}
+
+TEST(coupled_material_meshed_rejects_dimension_overflow) {
+    const size_t mapping[] = {SIZE_MAX, SIZE_MAX};
+    const alea_mg_coupled_material_t material = {0};
+    alea_mg_source_mesh_t meshes[2] = {{0}, {0}};
+    check_create_meshed_error(SIZE_MAX, 1, 0, NULL, 0, mapping, meshes, 1, ALEA_ERR_OVERFLOW);
+    check_create_meshed_error(SIZE_MAX/2, 1, 32, NULL, 0, mapping, meshes, 1, ALEA_ERR_OVERFLOW);
+    check_create_meshed_error(1, 2, 32, &material, SIZE_MAX/sizeof(material),
+        mapping, meshes, 1, ALEA_ERR_OVERFLOW);
+    check_create_meshed_error(1, 1, 0, NULL, 0, mapping, meshes,
+        SIZE_MAX/sizeof(*meshes) + 1, ALEA_ERR_OVERFLOW);
+
+    meshes[0].cut_count = SIZE_MAX;
+    check_create_meshed_error(1, 1, 0, NULL, 0, mapping, meshes, 1, ALEA_ERR_OVERFLOW);
+    meshes[0].cut_count = SIZE_MAX - 2;
+    meshes[1].cut_count = 1;
+    check_create_meshed_error(1, 1, 0, NULL, 0, mapping, meshes, 2, ALEA_ERR_OVERFLOW);
+    meshes[0].cut_count = SIZE_MAX/sizeof(double);
+    check_create_meshed_error(1, 1, 0, NULL, 0, mapping, meshes, 1, ALEA_ERR_OVERFLOW);
+    meshes[0].cut_count = SIZE_MAX/(3*sizeof(double));
+    check_create_meshed_error(1, 2, 0, NULL, 0, mapping, meshes, 1, ALEA_ERR_OVERFLOW);
 }
 
 TEST_MAIN()

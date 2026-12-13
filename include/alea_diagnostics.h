@@ -83,8 +83,9 @@ alea_error_t alea_detector_response_production(alea_system_t* sys,
     double* contribution, alea_detector_result_t* result,
     const double* excess, double* multiplication);
 
-/** Detector geometry, full cell volumes and counts per incident particle
- * as in alea_direct_problem_t. response[N+P] lists neutron groups first.
+/** Detector geometry, physical region volumes and counts per incident
+ * particle as in alea_direct_problem_t. For a meshed model supply one
+ * clipped volume per source region. response[N+P] lists neutrons first.
  */
 typedef struct {
     alea_aperture_t aperture;
