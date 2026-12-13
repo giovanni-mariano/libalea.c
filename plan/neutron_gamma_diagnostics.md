@@ -250,6 +250,9 @@ Use common group data to isolate transport error. Then proceed in this order.
     across the camera and projects the vector current through the metal.
     Directional distributions at selected surfaces and offline replay
     of converged source moments remain open.
+12. D033 [scores planes and circular patches](neutron_gamma_decisions.md#d033-score-planes-and-circular-patches)
+    independently of region boundaries. Check both crossing directions
+    against D030 and test sensitivity to cuts inside scattering regions.
 
 The continuous-energy comparison remains necessary to quantify errors from
 the energy groups and reaction data. Full-machine geometry support and

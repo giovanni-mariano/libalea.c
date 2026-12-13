@@ -160,6 +160,28 @@ alea_error_t alea_detector_response_currents(alea_system_t* sys,
     double* direct, double* scattered, double* contribution, alea_detector_result_t* results,
     double* multiplication, const alea_contributon_tallies_t* tallies);
 
+typedef struct { double center[3], normal[3], radius; } alea_contributon_plane_t;
+
+/** Combined detector solve with geometric crossing tallies. Specify at
+ * least one plane with a finite center in global cm and a finite nonzero
+ * normal. A zero radius selects the infinite plane. A positive radius in
+ * cm selects the closed disk centered at center.
+ *
+ * crossings[detector][plane][N+P] is in counts/s. Positive travel follows
+ * normal, negative travel opposes it. Both bins retain the sign of the
+ * paired fields. Global tracks and aperture paths score at the hit point,
+ * including hits within a transport region. Path endpoints and coplanar
+ * tracks are excluded. A cut through a scattering region may show local
+ * imbalance because the solver averages collision sources over that
+ * region. The scalar contribution is optional. The combined mode's
+ * output, aliasing and convergence conventions apply. */
+alea_error_t alea_detector_response_planes(alea_system_t* sys,
+    const alea_mg_coupled_t* model, const alea_coupled_detector_t* detectors,
+    size_t detector_count, const double* source, const alea_random_ray_options_t* options,
+    double* direct, double* scattered, double* contribution, alea_detector_result_t* results,
+    double* multiplication, const alea_contributon_plane_t* planes, size_t plane_count,
+    alea_contributon_crossing_t* crossings);
+
 /** Sample mean and standard error of the mean across independent chord sets.
  * The error measures chord sampling only. It excludes spatial discretization,
  * group collapse, aperture quadrature and iteration bias. */

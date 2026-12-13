@@ -1338,3 +1338,94 @@ make bin/tests/integration/test_tokamak_camera
 ALEA_CAMERA_CURRENTS=1 bin/tests/integration/test_tokamak_camera camera_contributon_balance > currents.log
 python3 tests/reference/plot_camera_currents.py currents.log plan/tokamak_camera_currents.png
 ```
+
+## D033 Score planes and circular patches
+
+2026-12-13 · User-defined surfaces during combined transport
+
+Use [alea_detector_response_planes](../include/alea_diagnostics.h) to
+place a scoring plane without changing the geometry or the source mesh.
+Supply a point in cm and a nonzero normal pointing toward the positive
+side. Radius zero selects the full plane within the traced domain. A
+positive radius in cm selects a disk centered at that point. Each tally
+is independent. Overlapping disks and their parent plane will include
+some of the same crossings.
+
+For example, measure the entire x = 5 cm cut and the upper bore of the
+synthetic camera on the same tracks.
+
+```c
+const alea_contributon_plane_t planes[] = {
+    {{5, 0, 0},    {1, 0, 0}, 0},
+    {{5, 0, 0.45}, {1, 0, 0}, 0.29}
+};
+alea_contributon_crossing_t crossings[2 * 3];  /* one detector, three groups */
+alea_detector_result_t result;
+alea_error_t status = alea_detector_response_planes(
+    sys, model, &detector, 1, source, &options, direct, scattered,
+    NULL, &result, NULL, planes, 2, crossings);
+```
+
+Check for success, both convergence flags and a positive detector rate
+before reporting percentages. The output layout is
+`[detector][plane][group]`. Sum positive minus negative over groups
+and divide by the detector rate to obtain a net fraction. Dividing by
+the full plane score instead measures how the current passing through
+that plane is distributed.
+
+At each intersection, advance the forward flux from the physical segment
+entrance and the adjoint importance from its exit to the same point.
+Use the paired product with the D030 crossing weights. Count an internal
+segment boundary only once. Exclude both endpoints of the full ray
+and paths parallel to the plane. Scoring includes the global chords
+and the final flight to the aperture.
+
+### Balance and spatial discretization
+
+The [camera comparison](../tests/integration/test_tokamak_camera.c)
+replaces the subdivided vacuum of D031 with one region covering both
+bores and the exterior. It compares all seven planes to the interface
+estimator for each direction, group and detector bin. A tilted plane
+between the plasma and panel checks a cut away from any material face.
+The upper aperture acceptance cone at x = 5 cm stays inside the block
+and misses the lower bore. Direct fast neutron current through the upper
+disk must therefore equal the earlier vacuum patch score.
+
+The transport discretization averages the scattering source within a
+region. A scoring plane can divide that region into two parts with
+different local collision rates. In that case the discrete gain and loss
+terms need only balance over the whole region. A plane cutting through
+it can show a net current different from the detector rate even when
+both iterations have converged. Do not silently rescale the score to
+force closure. For quantitative attribution, compare with a mesh that
+puts a region boundary at the cut and check refinement sensitivity.
+
+### Upper photon response on two meshes
+
+For seeds 9401 through 9408, use 65,536 focused chords per set and hold
+25 parallel scoring planes fixed while doubling the resolution along each
+material mesh axis. The midpoints of the six original layers become
+boundaries on the refined mesh. Each entry is the mean of the per-set
+net current divided by that set's detector rate. Errors are one standard
+error from chord sampling in percentage points.
+
+| Scoring surface | Original mesh | Refined mesh |
+|---|---:|---:|
+| Full plane at x = 4.625 cm | 98.20% ± 0.11 | 100% |
+| Full plane at x = 5 cm | 100% | 100% |
+| Full plane at x = 5.09375 cm | 98.84% ± 0.10 | 99.42% ± 0.07 |
+| Full plane at x = 5.1875 cm | 98.77% ± 0.12 | 100% |
+| Full plane at x = 5.5625 cm | 100.56% ± 0.09 | 100% |
+| Upper bore disk at x = 5 cm | 20.83% ± 0.32 | 22.99% ± 0.36 |
+
+Each aligned full cut recovered its own mesh's detector rate within a
+relative tolerance of 1e-10. The bore fraction changed by about 2.16
+percentage points even though the full cut at that position balanced on
+both meshes. Balance alone cannot establish convergence of a patch score.
+
+Reproduce the two-mesh study from the repository root.
+
+```sh
+make bin/tests/integration/test_tokamak_camera
+ALEA_CAMERA_CURRENTS=planes bin/tests/integration/test_tokamak_camera camera_contributon_balance
+```

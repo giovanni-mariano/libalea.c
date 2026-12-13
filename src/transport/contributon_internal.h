@@ -5,6 +5,7 @@
 #define ALEA_CONTRIBUTON_INTERNAL_H
 
 #include "alea_diagnostics.h"
+#include "contributon_planes.h"
 #include <float.h>
 #include <math.h>
 
@@ -13,6 +14,9 @@ typedef struct {
     double* scalar;
     alea_contributon_tallies_t tallies;
     size_t regions, groups;
+    const alea_prepared_plane_t* planes;
+    size_t plane_count;
+    alea_contributon_crossing_t* plane_crossings;
 } alea_contributon_scores_t;
 
 static inline alea_error_t alea_score_contributon_segment(const alea_contributon_scores_t* scores,
@@ -47,6 +51,17 @@ static inline long double alea_contributon_interface_product(double forward, dou
 #endif
 }
 
+static inline alea_error_t alea_score_contributon_bin(alea_contributon_crossing_t* crossing,
+    bool positive, double forward, double adjoint, double weight, double multiplier) {
+    if (!isfinite(forward) || !isfinite(adjoint) || !isfinite(weight) || !isfinite(multiplier))
+        return ALEA_ERR_OVERFLOW;
+    double* bin = positive ? &crossing->positive : &crossing->negative;
+    const long double updated = *bin + alea_contributon_interface_product(forward, adjoint, weight, multiplier);
+    if (!isfinite(updated) || fabsl(updated) > DBL_MAX) return ALEA_ERR_OVERFLOW;
+    *bin = (double)updated;
+    return ALEA_OK;
+}
+
 static inline alea_error_t alea_score_contributon_crossing(const alea_contributon_scores_t* scores,
     size_t group, size_t from, size_t to, double forward, double adjoint, double weight, double multiplier) {
     if (from == to) return ALEA_OK;
@@ -54,13 +69,10 @@ static inline alea_error_t alea_score_contributon_crossing(const alea_contributo
         const signed char* sides = scores->tallies.sides + surface*scores->regions;
         const int before = sides[from], after = sides[to];
         if (before == 0 || before != -after) continue;
-        if (!isfinite(forward) || !isfinite(adjoint) || !isfinite(weight) || !isfinite(multiplier))
-            return ALEA_ERR_OVERFLOW;
         alea_contributon_crossing_t* crossing = scores->tallies.crossings + surface*scores->groups + group;
-        double* bin = after > 0 ? &crossing->positive : &crossing->negative;
-        const long double updated = *bin + alea_contributon_interface_product(forward, adjoint, weight, multiplier);
-        if (!isfinite(updated) || fabsl(updated) > DBL_MAX) return ALEA_ERR_OVERFLOW;
-        *bin = (double)updated;
+        const alea_error_t error = alea_score_contributon_bin(crossing, after > 0,
+            forward, adjoint, weight, multiplier);
+        if (error != ALEA_OK) return error;
     }
     return ALEA_OK;
 }

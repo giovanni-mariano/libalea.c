@@ -436,10 +436,145 @@ static void focus_camera(camera_t* camera) {
     ASSERT_EQ(alea_mg_coupled_set_ray_focus(camera->model, center, radius, .8), ALEA_OK);
 }
 
+/* Compare D030 with the same seven cuts in an independent solve. The
+ * vacuum (including both bores) is now one unsplit transport region.
+ * Scattering regions and random rays are unchanged. */
+static void check_camera_planes(const alea_coupled_detector_t* reference,
+    const alea_random_ray_options_t* options, const alea_detector_result_t* expected,
+    const alea_contributon_crossing_t* faces, int surface_count) {
+    camera_t camera = {0};
+    build_camera(&camera, 1);
+    if (alea_test_current_failed) return;
+    focus_camera(&camera);
+    if (alea_test_current_failed) return;
+    enum { upper = layers+1, lower, tilted, interior, count, ng = CAM_BINS,
+           entries_per_set = ng*(3+layers*strips*bands)*ng };
+    alea_contributon_plane_t planes[count] = {
+        [upper] = {{CAM_JOINT,0,CAM_OFFSET}, {1,0,0}, CAM_BORE},
+        [lower] = {{CAM_JOINT,0,-CAM_OFFSET}, {1,0,0}, CAM_BORE},
+        /* Separates plasma and aperture without intersecting the metal. */
+        [tilted] = {{4.25,0,0}, {10,0,1}, 0},
+        /* Cuts the first collimator layer in half. */
+        [interior] = {{5.1875,0,0}, {1,0,0}, 0}
+    };
+    for (int p = 0; p <= layers; ++p)
+        planes[p] = (alea_contributon_plane_t){{cam_x_edges[p],0,0}, {1,0,0}, 0};
+    alea_coupled_detector_t detectors[ng];
+    for (int d = 0; d < ng; ++d) {
+        detectors[d] = reference[d];
+        detectors[d].volumes = camera.volumes;
+    }
+    ASSERT_EQ(ng*camera.count*ng, entries_per_set);
+    double direct[entries_per_set], scattered[entries_per_set];
+    alea_contributon_crossing_t hits[ng*count*ng];
+    alea_detector_result_t results[ng];
+    ASSERT_EQ(alea_detector_response_planes(camera.sys, camera.model, detectors, ng,
+        camera.source, options, direct, scattered, NULL, results, NULL, planes, count, hits), ALEA_OK);
+    for (int d = 0; d < ng; ++d) {
+        double rate = results[d].rate;
+        ASSERT(results[d].forward.converged && results[d].adjoint.converged);
+        ASSERT(isfinite(rate) && rate > 0);
+        ASSERT_NEAR(rate, expected[d].rate, rate*1e-10);
+        double net[count] = {0};
+        for (int p = 0; p < count; ++p) {
+            for (int g = 0; g < ng; ++g) {
+                alea_contributon_crossing_t hit = hits[(d*count+p)*ng+g];
+                ASSERT(isfinite(hit.positive) && isfinite(hit.negative));
+                net[p] += hit.positive-hit.negative;
+                if (p <= layers) {
+                    alea_contributon_crossing_t ref = faces[(d*surface_count+p)*ng+g];
+                    ASSERT_NEAR(hit.positive, ref.positive, rate*1e-10);
+                    ASSERT_NEAR(hit.negative, ref.negative, rate*1e-10);
+                }
+            }
+        }
+        ASSERT_NEAR(net[tilted], rate, rate*1e-10);
+        /* The fast bin has no in-scattering. Its current must also
+         * balance inside a material layer with attenuation. */
+        if (d == CAM_FAST) {
+            ASSERT_NEAR(net[interior], rate, rate*1e-10);
+            /* The upper aperture cone fits inside the block at x = 5
+             * and cannot reach the lower bore. The reference vacuum
+             * patch at this plane is the first one after the full cuts. */
+            ASSERT_NEAR(net[lower], 0, rate*1e-10);
+            alea_contributon_crossing_t vac = faces[(d*surface_count+layers+1)*ng+CAM_FAST];
+            ASSERT_NEAR(net[upper], vac.positive-vac.negative, rate*1e-10);
+        }
+        ASSERT(net[upper] > 0 && net[upper] < rate);
+        printf("\n    Upper bin %d, bore %.3f%%, interior balance %.3f%%\n",
+               d, 100*net[upper]/rate, 100*net[interior]/rate);
+    }
+    alea_mg_coupled_destroy(camera.model);
+    alea_destroy(camera.sys);
+}
+
+/* Each coarse layer midpoint becomes a material boundary on the
+ * refined mesh. Keep the scoring planes fixed between the two runs. */
+static void study_camera_planes(void) {
+    enum { cuts = 4*layers+1, count = cuts+2 };
+    alea_contributon_plane_t planes[count];
+    for (int p = 0; p < cuts; ++p) {
+        int layer = p/4;
+        double x = cam_x_edges[layer];
+        if (p%4) x += .25*(p%4)*(cam_x_edges[layer+1]-x);
+        planes[p] = (alea_contributon_plane_t){{x,0,0}, {1,0,0}, 0};
+    }
+    planes[cuts] = (alea_contributon_plane_t){{CAM_JOINT,0,CAM_OFFSET}, {1,0,0}, CAM_BORE};
+    planes[cuts+1] = (alea_contributon_plane_t){{CAM_JOINT,0,-CAM_OFFSET}, {1,0,0}, CAM_BORE};
+    for (int refine = 1; refine <= 2; ++refine) {
+        camera_t camera = {0};
+        build_camera(&camera, refine);
+        if (alea_test_current_failed) return;
+        focus_camera(&camera);
+        if (alea_test_current_failed) return;
+        const double response[] = {0,0,1};
+        const alea_coupled_detector_t detector = {
+            .aperture = aperture(CAM_UPPER, 1), .max_distance = CAM_FLIGHT,
+            .volumes = camera.volumes, .response = response
+        };
+        double direct[entries], scattered[entries];
+        alea_contributon_crossing_t hits[count*CAM_BINS];
+        alea_rr_estimate_t rates[count] = {0};
+        for (size_t k = 0; k < 8; ++k) {
+            const alea_random_ray_options_t options = {
+                .radius = CAM_BOUNDARY, .seed = 9401+k, .ray_count = 65536,
+                .max_iterations = 8, .tolerance = 1e-11
+            };
+            alea_detector_result_t result;
+            ASSERT_EQ(alea_detector_response_planes(camera.sys, camera.model, &detector,
+                1, camera.source, &options, direct, scattered, NULL, &result, NULL,
+                planes, count, hits), ALEA_OK);
+            ASSERT(result.forward.converged && result.adjoint.converged && result.rate > 0);
+            for (int p = 0; p < count; ++p) {
+                double net = 0;
+                for (int g = 0; g < CAM_BINS; ++g) {
+                    const alea_contributon_crossing_t hit = hits[p*CAM_BINS+g];
+                    net += hit.positive-hit.negative;
+                }
+                if (p < cuts && p % (4/refine) == 0)
+                    ASSERT_NEAR(net, result.rate, 1e-10*result.rate);
+                ASSERT_EQ(alea_rr_update_estimate(&rates[p], k+1, 100*net/result.rate), ALEA_OK);
+            }
+        }
+        printf("\n    Mesh %d, upper photon response, mean percent and standard error\n", refine);
+        for (int p = 0; p < count; ++p)
+            printf("    %-10s x=%7.5f  %9.5f +/- %.5f\n",
+                   p < cuts ? "plane" : p == cuts ? "upper bore" : "lower bore",
+                   planes[p].center[0], rates[p].mean, rates[p].standard_error);
+        alea_mg_coupled_destroy(camera.model);
+        alea_destroy(camera.sys);
+    }
+}
+
 /* Each x plane separates the entire source from the aperture. The vacuum
  * mesh continues the material interfaces through the bores and exterior.
  * Only fast neutrons leave the plasma, even for the photon detector. */
 TEST(camera_contributon_balance) {
+    const char* mode = getenv("ALEA_CAMERA_CURRENTS");
+    if (mode && strcmp(mode, "planes") == 0) {
+        study_camera_planes();
+        return;
+    }
     camera_t camera = {0};
     build_camera_mesh(&camera, 1, 1);
     if (alea_test_current_failed) return;
@@ -476,7 +611,6 @@ TEST(camera_contributon_balance) {
         .radius = CAM_BOUNDARY, .seed = 9401, .ray_count = 8192,
         .max_iterations = 8, .tolerance = 1e-11
     };
-    const char* mode = getenv("ALEA_CAMERA_CURRENTS");
     const int study = mode && strcmp(mode, "1") == 0;
     if (study) options.ray_count = 65536;
     for (int k = 0; k < (study ? 16 : 1); ++k, ++options.seed) {
@@ -528,6 +662,7 @@ TEST(camera_contributon_balance) {
                 printf("\n    Upper bin %d at x=5 cm, vacuum %.3f%%, metal %.3f%%\n",
                        d, 100*net[vacuum]/rate, 100*net[metal]/rate);
         }
+        if (!study) check_camera_planes(detectors, &options, results, crossed, surfaces);
     }
     alea_mg_coupled_destroy(camera.model);
     alea_destroy(camera.sys);

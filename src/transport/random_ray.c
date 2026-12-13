@@ -368,7 +368,7 @@ static alea_error_t solve_tracks(alea_system_t* sys, alea_raycast_batch_result_t
         .ray_count = options->ray_count, .offsets = offsets, .directions = samples->directions,
         .region_indices = segments.indices, .lengths = segments.lengths,
         .weight = pi * options->radius * options->radius / options->ray_count,
-        .multipliers = samples->multipliers
+        .multipliers = samples->multipliers, .origins = samples->origins
     };
     if (error == ALEA_OK) error = solve(&tracks, problem, options, context);
     free_chord_segments(&segments);

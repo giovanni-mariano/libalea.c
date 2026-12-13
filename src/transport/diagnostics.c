@@ -66,7 +66,7 @@ typedef struct {
  * equation. Accumulate it in every cell, including passive scatterers. */
 static alea_error_t score_ray(const detector_run_t* run, const double* direction,
     double weight, aperture_segment_t* segments, size_t count,
-    const double* forward_source, double* detector_moments) {
+    const double* forward_source, double* detector_moments, const alea_plane_replay_t* plane_replay) {
     const alea_direct_problem_t* p = run->detector;
     const size_t moments = (run->order+1)*(run->order+1);
     double basis[(ALEA_RANDOM_RAY_MAX_ORDER+1)*(ALEA_RANDOM_RAY_MAX_ORDER+1)];
@@ -75,7 +75,7 @@ static alea_error_t score_ray(const detector_run_t* run, const double* direction
     alea_rr_basis(physical, run->order, basis);
     const alea_contributon_scores_t* scores = &run->scores;
     const bool volume_score = scores->scalar || scores->tallies.current;
-    const bool paired = volume_score || scores->tallies.surface_count;
+    const bool paired = volume_score || scores->tallies.surface_count || scores->plane_count;
     const bool importance_needed = run->direct || detector_moments || paired;
     for (size_t g = 0; g < p->n_groups; ++g) {
         double incident = weight * p->response[g];
@@ -101,6 +101,7 @@ static alea_error_t score_ray(const detector_run_t* run, const double* direction
         /* Integrate toward the aperture with the converged emission plus
          * scattering source. This also scores absorption on the last flight. */
         double flux = 0;
+        alea_plane_replay_t replay = *plane_replay;
         for (size_t j = count; j-- > 0;) {
             size_t r = segments[j].region;
             size_t index = r*p->n_groups + g;
@@ -113,6 +114,23 @@ static alea_error_t score_ray(const detector_run_t* run, const double* direction
                     segments[j].adjoint_in, 0, sigma, segments[j].length);
                 const alea_error_t error = alea_score_contributon_segment(scores, index, physical, product);
                 if (error != ALEA_OK) return error;
+            }
+            if (replay.remaining) {
+                const double length = segments[j].length;
+                const long double start = replay.end - length;
+                const alea_plane_hit_t* hit;
+                while ((hit = alea_plane_segment_hit(&replay, start)) != NULL) {
+                    /* Aperture geometry is ordered opposite to forward flux. */
+                    const double f = alea_characteristic_integrate(flux, source, sigma,
+                        alea_plane_leg(replay.end - hit->distance, length)).outgoing;
+                    const double a = alea_characteristic_integrate(segments[j].adjoint_in, 0, sigma,
+                        alea_plane_leg(hit->distance - start, length)).outgoing;
+                    const alea_error_t error = alea_score_contributon_bin(
+                        scores->plane_crossings + hit->plane*scores->groups + g,
+                        hit->positive, f, a, 1, 1);
+                    if (error != ALEA_OK) return error;
+                }
+                replay.end = start;
             }
             flux = alea_characteristic_integrate(flux, source, sigma, segments[j].length).outgoing;
             if (scores->tallies.surface_count && j > 0) {
@@ -153,16 +171,27 @@ static alea_error_t score_batch(const detector_run_t* run,
     const double limit = run->detector->max_distance;
     size_t rays = alea_raycast_batch_ray_count(batch);
     aperture_path_t path = {0};
+    const size_t plane_count = run->scores.plane_count;
+    alea_plane_hit_t* hits = plane_count ? malloc(plane_count*sizeof(*hits)) : NULL;
+    if (plane_count && !hits) return ALEA_ERR_OUT_OF_MEMORY;
     alea_error_t error = ALEA_ERR_INVALID_STATE;
     for (size_t ray = 0; ray < rays; ++ray) {
         path.count = 0;
         error = alea_rr_trace_row(run->sys, run->model, batch, ray, origins+3*ray,
             directions+3*ray, limit, 1e-10*limit, append_aperture, &path);
         if (error != ALEA_OK) break;
+        alea_plane_replay_t replay = {0};
+        if (hits) {
+            long double length = 0;
+            for (size_t j = 0; j < path.count; ++j) length += path.data[j].length;
+            replay = alea_contributon_plane_hits(run->scores.planes, plane_count,
+                origins+3*ray, directions+3*ray, length, true, hits);
+        }
         error = score_ray(run, directions + 3*ray, weights[ray], path.data, path.count,
-                          forward_source, detector_moments);
+                          forward_source, detector_moments, &replay);
         if (error != ALEA_OK) break;
     }
+    free(hits);
     free(path.data);
     return error;
 }
@@ -263,6 +292,9 @@ typedef struct {
     alea_detector_result_t* results;
     const double* excess;
     const alea_contributon_tallies_t* tallies;
+    const alea_contributon_plane_t* planes;
+    size_t plane_count;
+    alea_contributon_crossing_t* plane_crossings;
 } detector_set_t;
 
 static alea_direct_problem_t coupled_detector_problem(const alea_mg_coupled_t* model,
@@ -281,7 +313,7 @@ static alea_error_t solve_detector_set(const alea_rr_tracks_t* tracks,
     detector_set_t* set = context;
     const bool with_forward = set->mode != ALEA_RR_ADJOINT;
     const bool with_adjoint = set->mode != ALEA_RR_FORWARD;
-    const bool paired = set->contribution || set->tallies;
+    const bool paired = set->contribution || set->tallies || set->plane_count;
     const size_t field_count = (size_t)with_forward + with_adjoint + paired;
     const size_t neutrons = set->model ? set->model->neutron_groups : 0;
     const size_t groups = problem->n_groups, regions = problem->region_count;
@@ -292,8 +324,15 @@ static alea_error_t solve_detector_set(const alea_rr_tracks_t* tracks,
     double* fields = malloc(field_count * entries * sizeof(double));
     double* volumes = malloc(regions * sizeof(double));
     double* flux = malloc(count * sizeof(double));
+    alea_prepared_plane_t* planes = set->plane_count ? malloc(set->plane_count*sizeof(*planes)) : NULL;
     alea_error_t error = ALEA_ERR_OUT_OF_MEMORY;
-    if (!fields || !volumes || !flux) goto done;
+    if (!fields || !volumes || !flux || (set->plane_count && !planes)) goto done;
+    for (size_t i = 0; i < set->plane_count; ++i) {
+        if (!alea_prepare_contributon_plane(&set->planes[i], &planes[i])) {
+            error = ALEA_ERR_INVALID_ARG;
+            goto done;
+        }
+    }
     double* forward = with_forward ? fields : NULL;
     double* detector = with_adjoint ? fields + (with_forward ? entries : 0) : NULL;
     double* adjoint = paired ? detector + entries : NULL;
@@ -331,6 +370,13 @@ static alea_error_t solve_detector_set(const alea_rr_tracks_t* tracks,
                 memset(scores.tallies.crossings, 0, crossings*sizeof(*scores.tallies.crossings));
             }
         }
+        if (set->plane_count) {
+            const size_t crossings = set->plane_count * groups;
+            scores.planes = planes;
+            scores.plane_count = set->plane_count;
+            scores.plane_crossings = set->plane_crossings + i*crossings;
+            memset(scores.plane_crossings, 0, crossings*sizeof(*scores.plane_crossings));
+        }
         const detector_run_t run = {
             .sys = set->sys, .model = set->model, .sphere = options, .order = problem->order,
             .detector = &p, .result = &set->results[i],
@@ -366,7 +412,7 @@ static alea_error_t solve_detector_set(const alea_rr_tracks_t* tracks,
                 set->scattered[offset+j] = value;
             }
         }
-        if (set->tallies)
+        if (set->tallies || set->plane_count)
             error = alea_rr_pair_scores(tracks, problem, forward, adjoint, &scores);
         else if (scores.scalar)
             error = alea_rr_pair(tracks, problem, forward, adjoint, scores.scalar);
@@ -374,6 +420,7 @@ static alea_error_t solve_detector_set(const alea_rr_tracks_t* tracks,
         ++set->completed;
     }
 done:
+    free(planes);
     free(flux);
     free(volumes);
     free(fields);
@@ -410,6 +457,9 @@ static alea_error_t run_detector_set(detector_set_t* set, size_t groups, size_t 
                 memset(set->tallies->crossings, 0,
                     set->count * set->tallies->surface_count * groups * sizeof(*set->tallies->crossings));
         }
+        if (set->plane_count)
+            memset(set->plane_crossings, 0,
+                set->count * set->plane_count * groups * sizeof(*set->plane_crossings));
         for (size_t i = 0; i < set->count; ++i) set->results[i].rate = 0;
         if (set->multiplication) *set->multiplication = 0;
     }
@@ -498,7 +548,8 @@ static alea_error_t detector_response_batch(alea_system_t* sys,
     const alea_coupled_detector_t* detectors, size_t detector_count,
     const double* source, const alea_random_ray_options_t* options, double* direct,
     double* scattered, double* contribution, alea_detector_result_t* results,
-    double* multiplication, const alea_contributon_tallies_t* tallies) {
+    double* multiplication, const alea_contributon_tallies_t* tallies,
+    const alea_contributon_plane_t* planes, size_t plane_count, alea_contributon_crossing_t* plane_crossings) {
     if (!sys || !model || !detectors || !options || !results) return ALEA_ERR_NULL_ARG;
     if (!detector_count ||
         (mode != ALEA_RR_FORWARD && mode != ALEA_RR_ADJOINT && mode != ALEA_RR_COMBINED))
@@ -513,7 +564,10 @@ static alea_error_t detector_response_batch(alea_system_t* sys,
     const bool green = mode != ALEA_RR_FORWARD;
     if (detector_count > SIZE_MAX / sizeof(*detectors) ||
         detector_count > SIZE_MAX / sizeof(*results) ||
-        (green && detector_count > SIZE_MAX / sizeof(double) / values))
+        (green && detector_count > SIZE_MAX / sizeof(double) / values) ||
+        plane_count > SIZE_MAX / sizeof(*planes) || plane_count > SIZE_MAX / sizeof(alea_prepared_plane_t) ||
+        plane_count > SIZE_MAX / sizeof(alea_plane_hit_t) ||
+        plane_count > SIZE_MAX / sizeof(*plane_crossings) / groups / detector_count)
         return ALEA_ERR_OVERFLOW;
     const size_t bytes = green ? detector_count * values * sizeof(double) : 0;
     size_t current_bytes = 0, crossing_bytes = 0, sides_bytes = 0;
@@ -533,7 +587,8 @@ static alea_error_t detector_response_batch(alea_system_t* sys,
         {direct, bytes}, {scattered, bytes}, {contribution, bytes},
         {results, detector_count * sizeof(*results)}, {multiplication, sizeof(*multiplication)},
         {tallies ? tallies->current : NULL, current_bytes},
-        {tallies ? tallies->crossings : NULL, crossing_bytes}
+        {tallies ? tallies->crossings : NULL, crossing_bytes},
+        {plane_crossings, detector_count * plane_count * groups * sizeof(*plane_crossings)}
     };
     const size_t output_count = sizeof(outputs)/sizeof(*outputs);
     for (size_t i = 0; i < output_count; ++i)
@@ -541,6 +596,7 @@ static alea_error_t detector_response_batch(alea_system_t* sys,
             if (buffers_overlap(outputs[i], outputs[j])) return ALEA_ERR_INVALID_ARG;
     if (overlaps_outputs(outputs, output_count, detectors, detector_count * sizeof(*detectors)) ||
         overlaps_outputs(outputs, output_count, options, sizeof(*options)) ||
+        overlaps_outputs(outputs, output_count, planes, plane_count*sizeof(*planes)) ||
         (mode != ALEA_RR_ADJOINT && overlaps_outputs(outputs, output_count, source, values * sizeof(*source))))
         return ALEA_ERR_INVALID_ARG;
     if (tallies) {
@@ -557,6 +613,11 @@ static alea_error_t detector_response_batch(alea_system_t* sys,
             }
             if (!negative || !positive) return ALEA_ERR_INVALID_ARG;
         }
+    }
+
+    for (size_t i = 0; i < plane_count; ++i) {
+        alea_prepared_plane_t prepared;
+        if (!alea_prepare_contributon_plane(&planes[i], &prepared)) return ALEA_ERR_INVALID_ARG;
     }
 
     for (size_t i = 0; i < detector_count; ++i) {
@@ -581,7 +642,8 @@ static alea_error_t detector_response_batch(alea_system_t* sys,
     detector_set_t set = {
         .sys = sys, .model = model, .detectors = detectors, .count = detector_count, .mode = mode,
         .direct = direct, .scattered = scattered, .contribution = contribution,
-        .results = results, .excess = model->excess, .multiplication = multiplication, .tallies = tallies
+        .results = results, .excess = model->excess, .multiplication = multiplication, .tallies = tallies,
+        .planes = planes, .plane_count = plane_count, .plane_crossings = plane_crossings
     };
     return run_detector_set(&set, groups, regions, model->order, model->regions, source, options);
 }
@@ -593,7 +655,7 @@ alea_error_t alea_detector_response_many(alea_system_t* sys,
     double* scattered, double* contribution, alea_detector_result_t* results,
     double* multiplication) {
     return detector_response_batch(sys, model, mode, detectors, detector_count, source, options,
-        direct, scattered, contribution, results, multiplication, NULL);
+        direct, scattered, contribution, results, multiplication, NULL, NULL, 0, NULL);
 }
 
 alea_error_t alea_detector_response_currents(alea_system_t* sys,
@@ -603,5 +665,18 @@ alea_error_t alea_detector_response_currents(alea_system_t* sys,
     double* multiplication, const alea_contributon_tallies_t* tallies) {
     if (!tallies) return ALEA_ERR_NULL_ARG;
     return detector_response_batch(sys, model, ALEA_RR_COMBINED, detectors, detector_count,
-        source, options, direct, scattered, contribution, results, multiplication, tallies);
+        source, options, direct, scattered, contribution, results, multiplication, tallies, NULL, 0, NULL);
+}
+
+alea_error_t alea_detector_response_planes(alea_system_t* sys,
+    const alea_mg_coupled_t* model, const alea_coupled_detector_t* detectors,
+    size_t detector_count, const double* source, const alea_random_ray_options_t* options,
+    double* direct, double* scattered, double* contribution, alea_detector_result_t* results,
+    double* multiplication, const alea_contributon_plane_t* planes, size_t plane_count,
+    alea_contributon_crossing_t* crossings) {
+    if (!planes || !crossings) return ALEA_ERR_NULL_ARG;
+    if (!plane_count) return ALEA_ERR_INVALID_ARG;
+    return detector_response_batch(sys, model, ALEA_RR_COMBINED, detectors, detector_count,
+        source, options, direct, scattered, contribution, results, multiplication, NULL,
+        planes, plane_count, crossings);
 }

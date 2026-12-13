@@ -20,6 +20,7 @@ typedef struct {
     double weight; /* projected area per ray, cm^2 */
     const double* directions; /* physical forward directions, packed XYZ */
     const double* multipliers; /* optional dimensionless importance factor per ray */
+    const double* origins; /* launch points in cm, packed XYZ */
 } alea_rr_tracks_t;
 
 static inline double alea_rr_ray_multiplier(const alea_rr_tracks_t* tracks, size_t ray) {

@@ -18,7 +18,8 @@ static alea_error_t pair_group(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t* problem, size_t begin, size_t end, size_t g,
     const double* basis, size_t moments, const double* forward_source,
     const double* adjoint_source, double multiplier, const double* direction,
-    forward_segment_t* forward, const alea_contributon_scores_t* scores) {
+    forward_segment_t* forward, const alea_contributon_scores_t* scores,
+    alea_plane_replay_t replay) {
     double incoming = 0;
     for (size_t j = begin; j < end; ++j) {
         if ((j - begin) % 256 == 0 && alea_interrupted()) return ALEA_ERR_INTERRUPTED;
@@ -56,6 +57,21 @@ static alea_error_t pair_group(const alea_rr_tracks_t* tracks,
                 tracks->weight * (multiplier * product));
             if (error != ALEA_OK) return error;
         }
+        if (replay.remaining) {
+            const long double start = replay.end - length;
+            const alea_plane_hit_t* hit;
+            while ((hit = alea_plane_segment_hit(&replay, start)) != NULL) {
+                const double f = alea_characteristic_integrate(entry.incoming, entry.source,
+                    sigma, alea_plane_leg(hit->distance - start, length)).outgoing;
+                const double a = alea_characteristic_integrate(incoming, source, sigma,
+                    alea_plane_leg(replay.end - hit->distance, length)).outgoing;
+                const alea_error_t error = alea_score_contributon_bin(
+                    scores->plane_crossings + hit->plane*scores->groups + g,
+                    hit->positive, f, a, tracks->weight, multiplier);
+                if (error != ALEA_OK) return error;
+            }
+            replay.end = start;
+        }
         incoming = alea_characteristic_integrate(incoming, source, sigma, length).outgoing;
         if (!isfinite(incoming)) return ALEA_ERR_OVERFLOW;
         if (scores->tallies.surface_count && j > begin) {
@@ -71,7 +87,9 @@ static alea_error_t pair_group(const alea_rr_tracks_t* tracks,
 alea_error_t alea_rr_pair_scores(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t* problem, const double* forward_source,
     const double* adjoint_source, const alea_contributon_scores_t* scores) {
-    if ((problem->order || scores->tallies.current) && !tracks->directions) return ALEA_ERR_NULL_ARG;
+    if ((problem->order || scores->tallies.current || scores->plane_count) && !tracks->directions)
+        return ALEA_ERR_NULL_ARG;
+    if (scores->plane_count && !tracks->origins) return ALEA_ERR_NULL_ARG;
     const size_t groups = problem->n_groups;
     const size_t moments = (problem->order+1)*(problem->order+1);
     /* The track builder has already validated the ranges and region IDs. */
@@ -80,9 +98,15 @@ alea_error_t alea_rr_pair_scores(const alea_rr_tracks_t* tracks,
         size_t count = tracks->offsets[ray+1] - tracks->offsets[ray];
         if (count > max_segments) max_segments = count;
     }
-    if (max_segments > SIZE_MAX / sizeof(forward_segment_t)) return ALEA_ERR_OVERFLOW;
+    if (max_segments > SIZE_MAX / sizeof(forward_segment_t) ||
+        scores->plane_count > SIZE_MAX / sizeof(alea_plane_hit_t)) return ALEA_ERR_OVERFLOW;
     forward_segment_t* forward = malloc(max_segments * sizeof(*forward));
     if (!forward) return ALEA_ERR_OUT_OF_MEMORY;
+    alea_plane_hit_t* hits = scores->plane_count ? malloc(scores->plane_count*sizeof(*hits)) : NULL;
+    if (scores->plane_count && !hits) {
+        free(forward);
+        return ALEA_ERR_OUT_OF_MEMORY;
+    }
 
     double basis[(ALEA_RANDOM_RAY_MAX_ORDER+1)*(ALEA_RANDOM_RAY_MAX_ORDER+1)];
     basis[0] = 1;
@@ -101,13 +125,21 @@ alea_error_t alea_rr_pair_scores(const alea_rr_tracks_t* tracks,
         }
         const double* direction = tracks->directions ? tracks->directions + 3*ray : NULL;
         if (problem->order) alea_rr_basis(direction, problem->order, basis);
+        alea_plane_replay_t replay = {0};
+        if (hits) {
+            long double length = 0;
+            for (size_t j = begin; j < end; ++j) length += tracks->lengths[j];
+            replay = alea_contributon_plane_hits(scores->planes, scores->plane_count,
+                tracks->origins + 3*ray, direction, length, false, hits);
+        }
         for (size_t g = 0; g < groups; ++g) {
             error = pair_group(tracks, problem, begin, end, g, basis, moments,
-                               forward_source, adjoint_source, multiplier, direction, forward, scores);
+                               forward_source, adjoint_source, multiplier, direction, forward, scores, replay);
             if (error != ALEA_OK) goto done;
         }
     }
 done:
+    free(hits);
     free(forward);
     return error;
 }
