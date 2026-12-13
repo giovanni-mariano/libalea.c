@@ -255,6 +255,8 @@ TRANSPORT_SRCS = \
 	$(TRANSPORT_DIR)/paired_sweep.c \
 	$(TRANSPORT_DIR)/diagnostics.c \
 	$(TRANSPORT_DIR)/random_ray.c \
+	$(TRANSPORT_DIR)/replicate_stats.c \
+	$(TRANSPORT_DIR)/detector_replicates.c \
 	$(TRANSPORT_DIR)/source_mesh.c \
 	$(TRANSPORT_DIR)/random_ray_iteration.c \
 	$(TRANSPORT_DIR)/adjoint.c \

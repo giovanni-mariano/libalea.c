@@ -341,7 +341,7 @@ MODULE_LINK = /link \
 	/WHOLEARCHIVE:$(LIB_TRANSPORT) \
 	/WHOLEARCHIVE:$(LIB_NUCDATA)
 
-TRANSPORT_OBJS = $(BUILD)\transport\fixed_source.obj $(BUILD)\transport\paired_sweep.obj $(BUILD)\transport\diagnostics.obj $(BUILD)\transport\random_ray.obj $(BUILD)\transport\source_mesh.obj $(BUILD)\transport\random_ray_iteration.obj $(BUILD)\transport\adjoint.obj $(BUILD)\transport\multigroup_material.obj $(BUILD)\transport\material_binding.obj $(BUILD)\transport\source.obj $(BUILD)\transport\tally.obj
+TRANSPORT_OBJS = $(BUILD)\transport\fixed_source.obj $(BUILD)\transport\paired_sweep.obj $(BUILD)\transport\diagnostics.obj $(BUILD)\transport\random_ray.obj $(BUILD)\transport\replicate_stats.obj $(BUILD)\transport\detector_replicates.obj $(BUILD)\transport\source_mesh.obj $(BUILD)\transport\random_ray_iteration.obj $(BUILD)\transport\adjoint.obj $(BUILD)\transport\multigroup_material.obj $(BUILD)\transport\material_binding.obj $(BUILD)\transport\source.obj $(BUILD)\transport\tally.obj
 
 ALL_OBJS = $(TRANSPORT_OBJS) $(CORE_LIB_OBJS) $(MCNP_OBJS) $(OPENMC_OBJS) $(ALEA_XML_OBJS) $(SERPENT_OBJS) $(NUCDATA_OBJS)
 
@@ -762,6 +762,12 @@ $(BUILD)\transport\diagnostics.obj: $(SRC)\transport\diagnostics.c dirs
 
 $(BUILD)\transport\random_ray.obj: $(SRC)\transport\random_ray.c dirs
 	$(CC) $(CFLAGS) $(INCLUDES) /c /Fo$(BUILD)\transport\ $(SRC)\transport\random_ray.c
+
+$(BUILD)\transport\replicate_stats.obj: $(SRC)\transport\replicate_stats.c dirs
+	$(CC) $(CFLAGS) $(INCLUDES) /c /Fo$(BUILD)\transport\ $(SRC)\transport\replicate_stats.c
+
+$(BUILD)\transport\detector_replicates.obj: $(SRC)\transport\detector_replicates.c dirs
+	$(CC) $(CFLAGS) $(INCLUDES) /c /Fo$(BUILD)\transport\ $(SRC)\transport\detector_replicates.c
 
 $(BUILD)\transport\source_mesh.obj: $(SRC)\transport\source_mesh.c dirs
 	$(CC) $(CFLAGS) $(INCLUDES) /c /Fo$(BUILD)\transport\ $(SRC)\transport\source_mesh.c

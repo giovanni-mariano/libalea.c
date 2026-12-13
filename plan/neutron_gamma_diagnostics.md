@@ -210,7 +210,7 @@ Use common group data to isolate transport error. Then proceed in this order.
 
 1. D024 separates the coupled source mesh from material cells. Keep region
    identities stable through forward, adjoint and aperture sweeps.
-2. D025 will estimate uncertainty across independent chord sets, including
+2. D025 estimates uncertainty across independent chord sets, including
    correlations between Green coefficients used in the same folded rate.
 3. D026 will compare a simplified tokamak camera against independent particle
    transport. The spherical reference needs a geometry extension or a separate

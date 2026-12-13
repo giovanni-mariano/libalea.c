@@ -38,7 +38,12 @@ include ../../tools/compute_view.mk
 
 EXAMPLES = basic mcnp_roundtrip mcnp_volume render3d void_demo fusion_fixed_source adjoint_neutron
 
-all: $(EXAMPLES) characteristic_tracks
+all: $(EXAMPLES) characteristic_tracks diagnostic_replicates
+
+diagnostic_replicates: $(BIN_DIR)/diagnostic_replicates
+
+$(BIN_DIR)/diagnostic_replicates: diagnostic_replicates.c $(BIN_DIR)/libalea_transport.a $(BIN_DIR)/libalea_nucdata.a $(BIN_DIR)/libalea.a
+	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $< $(BIN_DIR)/libalea_transport.a $(LIBS_NUCDATA)
 
 basic: basic.c
 	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $< $(LIBS_ALL)
@@ -83,4 +88,4 @@ cluster_render: cluster_render.c ../../bin/libalea_cluster.a \
 clean:
 	rm -f $(EXAMPLES) slab_transport cluster_volumes cluster_render *.inp *.ppm *.bmp *.png
 
-.PHONY: all clean characteristic_tracks
+.PHONY: all clean characteristic_tracks diagnostic_replicates

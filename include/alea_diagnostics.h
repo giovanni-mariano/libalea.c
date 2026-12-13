@@ -107,6 +107,50 @@ alea_error_t alea_detector_response_coupled(alea_system_t* sys,
     double* scattered, double* contribution, alea_detector_result_t* result,
     double* multiplication);
 
+/** Sample mean and standard error of the mean across independent chord sets.
+ * The error measures chord sampling only. It excludes spatial discretization,
+ * group collapse, aperture quadrature and iteration bias. */
+typedef struct {
+    double mean;
+    double standard_error;
+} alea_rr_estimate_t;
+
+/** Optional additional emissivity profiles. Supply count positive and
+ * density[count][region][N+P] in particles/cm^3/s and space for count rate
+ * estimates in counts/s. These profiles reuse the same Green row. */
+typedef struct {
+    size_t count;
+    const double* density;
+    alea_rr_estimate_t* rates;
+} alea_detector_profiles_t;
+
+typedef struct {
+    size_t completed;
+    alea_detector_result_t last; /* last attempted single solve */
+    alea_rr_estimate_t rate; /* forward aperture count rate, counts/s */
+    alea_rr_estimate_t multiplication; /* forward production, particles/s */
+} alea_detector_replicates_t;
+
+/** Repeat alea_detector_response_coupled with at least two chord sets.
+ * Replicate i uses options->seed+i modulo 2^64, starting at i=0. All other
+ * settings and the material data stay fixed. Inputs and outputs are disjoint.
+ * The three output arrays use [region][N+P] in coupled model order.
+ * Direct coefficients are deterministic for the fixed aperture quadrature.
+ * Their chord sampling error is zero, so the scattered error also applies
+ * to the sum of direct and scattered coefficients. Contribution estimates
+ * use the primary source only. Pass NULL for profiles if none are needed.
+ *
+ * Fold each additional profile before estimating its error to include
+ * correlations across the Green row. A failed or unconverged solve stops
+ * the series. Nonconvergence returns ALEA_ERR_INVALID_STATE. On any failure
+ * discard all estimates. Inspect completed and last to diagnose the run.
+ */
+alea_error_t alea_detector_response_replicates(alea_system_t* sys,
+    const alea_mg_coupled_t* model, const alea_coupled_detector_t* detector,
+    const double* source, const alea_random_ray_options_t* options, size_t replicates,
+    double* direct, alea_rr_estimate_t* scattered, alea_rr_estimate_t* contribution,
+    const alea_detector_profiles_t* profiles, alea_detector_replicates_t* result);
+
 #ifdef __cplusplus
 }
 #endif

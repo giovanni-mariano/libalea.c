@@ -570,3 +570,48 @@ This first interface supports the coupled solver and detector. A single
 coordinate cannot resolve simultaneous radial, vertical and toroidal
 variation. Multidimensional meshes, automated clipped volumes and
 hierarchical CSG instances remain open.
+
+## D025 Estimate detector uncertainty across independent chord sets
+
+2026-12-13 · Implements the sampling uncertainty milestone after D024
+
+Use [alea_detector_response_replicates](../include/alea_diagnostics.h) with
+at least two solves. Replicate i uses the base seed plus i modulo 2^64.
+The forward and adjoint within each replicate share the same chords and
+the aperture quadrature stays fixed. The direct row has zero chord sampling
+variance. Return its coefficients once and estimate the mean and standard
+error of each collided coefficient, contribution, forward rate and
+multiplication rate. The contribution map belongs to the primary source.
+
+For any additional profile, compute the count rate within each replicate
+before estimating its uncertainty. For emissivity density q, physical
+region volume V and the two Green components D and S, use
+
+$$
+R_i(q)=\sum_{r,g} V_r q_{r,g}(D_{r,g}+S_{i,r,g}),\qquad
+\mathrm{SE}(\bar R)=\sqrt{\frac{\sum_i(R_i-\bar R)^2}{n(n-1)}}.
+$$
+
+This retains correlations between regions and energy groups without
+storing a dense covariance matrix. Supply the profiles at solve time.
+Marginal errors alone cannot reconstruct the error for an arbitrary later
+profile or the covariance between two different rates. The [online
+update](../src/transport/replicate_stats.c) retains only running estimates.
+Use absolute errors for small signals. Exceeding an iteration limit, missing
+a region or interrupting a solve invalidates the series. Do not select only
+the seeds that converge.
+
+[Integration tests](../tests/integration/test_detector_replicates.c) compare
+the estimates with two-pass statistics from eight individual calls, including
+seed wraparound. They check a second profile against separate forward solves,
+a zero profile, and failure after partial completion.
+
+The [C example](../examples/c/diagnostic_replicates.c) uses the D023 sphere
+and D024 mesh. After building the libraries, run
+`make -C examples/c diagnostic_replicates` and `bin/diagnostic_replicates`.
+With four chord sets of 8,192 rays, the uniform profile gives
+0.94881107 ± 0.00000710 counts/s. Confine the same emission to the inner
+half radius and the folded result is 4.54630567 ± 0.00229462 counts/s.
+These errors describe variation between chord sets only. The D023 radial
+reference for uniform emission is 0.950424 counts/s. The mesh bias exceeds
+the measured sampling error, so a separate refinement study remains necessary.
