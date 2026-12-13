@@ -93,6 +93,32 @@ alea_error_t alea_mg_coupled_create_meshed(size_t neutron_groups, size_t photon_
     size_t order, const alea_mg_coupled_material_t* materials, size_t material_count,
     const size_t* cell_material, const alea_mg_source_mesh_t* meshes,
     size_t cell_count, alea_mg_coupled_t** out);
+
+typedef struct {
+    double lo[3], hi[3];
+    size_t cut_count[3];
+    const double* cuts[3];
+    int remainder;
+} alea_mg_refinement_box_t;
+
+/** Create a coupled model with one mesh and one refinement box per cell.
+ * A box with zero bounds, cut counts and remainder keeps the original mesh.
+ * An active box requires a zero-cut mesh and uses global coordinates in cm.
+ * The box is half-open [lo, hi) on each axis, with finite lo < hi.
+ * Supply strictly increasing cuts strictly between lo and hi on each axis.
+ * Inputs are copied. CSG clips the bins, numbered in cell index order,
+ * with x outermost, then y, and z varying fastest.
+ * With remainder = 1, all parts of the cell outside the box share one final
+ * region. With remainder = 0, the box must cover the cell. A track segment
+ * outside that coverage fails the solve with ALEA_ERR_INVALID_STATE, apart
+ * from numerical roundoff at CSG endpoints.
+ * As with create_meshed, size arrays by region count and supply physical
+ * volumes of the clipped regions to detector calls. */
+alea_error_t alea_mg_coupled_create_refined(size_t neutron_groups, size_t photon_groups,
+    size_t order, const alea_mg_coupled_material_t* materials, size_t material_count,
+    const size_t* cell_material, const alea_mg_source_mesh_t* meshes,
+    const alea_mg_refinement_box_t* boxes, size_t cell_count, alea_mg_coupled_t** out);
+
 size_t alea_mg_coupled_region_count(const alea_mg_coupled_t* model);
 
 #ifdef __cplusplus

@@ -218,7 +218,15 @@ Use common group data to isolate transport error. Then proceed in this order.
 4. D026b separates [spatial averaging and sampling errors](tokamak_camera_convergence.pdf)
    in the camera. Prioritize collimator refinement and independent chord sets
    before relying on secondary rates.
-5. D027 will reuse forward fields and tracks for multiple detector channels
+5. D026c adds user-defined [local refinement boxes](../include/alea_multigroup.h)
+   and tests their spatial error on the same two views. The box layout is
+   fixed for a solve. Automated refinement remains open.
+6. D026c.1 limits each sampled chord to its physical length and parallelizes
+   chord generation and track assembly. General raycasting optimization
+   (D026c.2) proceeds independently of this sequence.
+7. D026d should reduce chord sampling cost at a fixed detector precision.
+   Compare against independent uniform chord sets and preserve reciprocity.
+8. D027 will reuse forward fields and tracks for multiple detector channels
    and measured energy bins.
 
 The continuous-energy comparison remains necessary to quantify errors from

@@ -15,12 +15,12 @@ static alea_error_t emit_length(alea_mg_emit_fn emit, void* context,
     return emit(context, region, value);
 }
 
-static size_t coordinate_bin(const alea_mg_source_mesh_t* mesh,
+static size_t coordinate_bin(const double* cuts, size_t count,
                              long double coordinate, int higher_on_equal) {
-    size_t low = 0, high = mesh->cut_count;
+    size_t low = 0, high = count;
     while (low < high) {
         const size_t mid = low + (high - low) / 2;
-        const long double cut = mesh->cuts[mid];
+        const long double cut = cuts[mid];
         if (cut < coordinate || (higher_on_equal && cut == coordinate))
             low = mid + 1;
         else
@@ -56,7 +56,7 @@ static alea_error_t split_planes(const alea_mg_source_mesh_t* mesh, size_t first
     const long double entry = relative_coordinate(offset, velocity, start);
     if (!isfinite(entry)) return ALEA_ERR_OVERFLOW;
     const int ascending = velocity > 0;
-    size_t bin = coordinate_bin(mesh, entry, velocity >= 0);
+    size_t bin = coordinate_bin(mesh->cuts, mesh->cut_count, entry, velocity >= 0);
     if (velocity == 0) return emit_length(emit, context, first + bin, (long double)end - start);
 
     const long double exit = relative_coordinate(offset, velocity, end);
@@ -129,7 +129,7 @@ static alea_error_t split_radial(const alea_mg_source_mesh_t* mesh, size_t first
     if (speed == 0) {
         const long double radius = hypotl(offset[0].value, offset[1].value);
         if (!isfinite(radius)) return ALEA_ERR_OVERFLOW;
-        const size_t bin = coordinate_bin(mesh, radius, 1);
+        const size_t bin = coordinate_bin(mesh->cuts, mesh->cut_count, radius, 1);
         return emit_length(emit, context, first + bin, (long double)end - start);
     }
 
@@ -142,7 +142,7 @@ static alea_error_t split_radial(const alea_mg_source_mesh_t* mesh, size_t first
     if (!isfinite(entry) || !isfinite(exit) || !isfinite(impact) || exit < entry)
         return ALEA_ERR_OVERFLOW;
 
-    const size_t inner = coordinate_bin(mesh, impact, 1);
+    const size_t inner = coordinate_bin(mesh->cuts, mesh->cut_count, impact, 1);
     size_t bin = radial_entry_bin(mesh, inner, impact, entry);
     int inward = entry < 0;
     long double previous = entry;
@@ -185,4 +185,125 @@ alea_error_t alea_mg_split(const alea_mg_source_mesh_t* mesh, size_t first,
     if (mesh->kind >= ALEA_MG_MESH_X && mesh->kind <= ALEA_MG_MESH_Z)
         return split_planes(mesh, first, origin, direction, start, end, emit, context);
     return split_radial(mesh, first, origin, direction, start, end, emit, context);
+}
+
+/* A plane crossing uses a compensated ray parameter so closely spaced
+   cuts remain distinct even far from the ray origin. */
+static mesh_offset_t plane_parameter(double plane, double origin, double velocity) {
+    const mesh_offset_t offset = mesh_offset(plane, origin);
+    const long double t = offset.value / velocity;
+    if (!isfinite(t)) return (mesh_offset_t){t, 0};
+    const long double tail = (fmal(-t, velocity, offset.value) + offset.residual) / velocity;
+    return mesh_offset(t, -tail);
+}
+
+static bool parameter_before(mesh_offset_t a, mesh_offset_t b) {
+    if (a.value == b.value) return a.residual < b.residual;
+    return b.value - a.value > a.residual - b.residual;
+}
+
+static long double parameter_distance(mesh_offset_t from, mesh_offset_t to) {
+    return (to.value - from.value) + (to.residual - from.residual);
+}
+
+static size_t box_entry_bin(const double* cuts, size_t count, double origin,
+                            double velocity, mesh_offset_t entry) {
+    if (velocity == 0) return coordinate_bin(cuts, count, origin, 1);
+    const bool ascending = velocity > 0;
+    size_t low = 0, high = count;
+    while (low < high) {
+        const size_t mid = low + (high - low) / 2;
+        const size_t index = ascending ? mid : count - 1 - mid;
+        if (parameter_before(entry, plane_parameter(cuts[index], origin, velocity)))
+            high = mid;
+        else
+            low = mid + 1;
+    }
+    return ascending ? low : count - low;
+}
+
+static mesh_offset_t next_box_cut(const double* cuts, size_t count, size_t bin,
+                                  double origin, double velocity) {
+    if (velocity > 0 && bin < count) return plane_parameter(cuts[bin], origin, velocity);
+    if (velocity < 0 && bin > 0) return plane_parameter(cuts[bin - 1], origin, velocity);
+    return (mesh_offset_t){INFINITY, 0};
+}
+
+alea_error_t alea_mg_split_box(const alea_mg_refinement_box_t* box, size_t first,
+    const double origin[3], const double direction[3], double start, double end,
+    alea_mg_emit_fn emit, void* context) {
+    size_t count;
+    if (!alea_mg_box_region_count(box, &count) || count - 1 > SIZE_MAX - first)
+        return ALEA_ERR_OVERFLOW;
+    const size_t last = first + (count - 1);
+    const mesh_offset_t begin = {start, 0}, finish = {end, 0};
+    mesh_offset_t entry = begin, exit = finish;
+    for (size_t axis = 0; axis < 3; ++axis) {
+        const double velocity = direction[axis];
+        if (velocity == 0) {
+            if (origin[axis] >= box->lo[axis] && origin[axis] < box->hi[axis]) continue;
+            entry = exit;
+            break;
+        }
+        const double near = velocity > 0 ? box->lo[axis] : box->hi[axis];
+        const double far = velocity > 0 ? box->hi[axis] : box->lo[axis];
+        const mesh_offset_t near_t = plane_parameter(near, origin[axis], velocity);
+        const mesh_offset_t far_t = plane_parameter(far, origin[axis], velocity);
+        if (parameter_before(entry, near_t)) entry = near_t;
+        if (parameter_before(far_t, exit)) exit = far_t;
+        if (!parameter_before(entry, exit)) break;
+    }
+    if (!parameter_before(entry, exit)) {
+        if (!box->remainder) return ALEA_ERR_INVALID_STATE;
+        return emit_length(emit, context, last, parameter_distance(begin, finish));
+    }
+
+    const long double prefix = parameter_distance(begin, entry);
+    const long double suffix = parameter_distance(exit, finish);
+    if (!box->remainder) {
+        /* Permit roundoff in the CSG endpoints of a track that enters the
+           box. Keep the full CSG length in the first and last bins. */
+        const long double tolerance = 16 * DBL_EPSILON;
+        if (prefix > tolerance * fabsl(start) || suffix > tolerance * fabsl(end))
+            return ALEA_ERR_INVALID_STATE;
+    } else if (prefix > 0) {
+        const alea_error_t error = emit_length(emit, context, last, prefix);
+        if (error != ALEA_OK) return error;
+    }
+
+    size_t bin[3];
+    mesh_offset_t crossing[3];
+    for (size_t axis = 0; axis < 3; ++axis) {
+        bin[axis] = box_entry_bin(box->cuts[axis], box->cut_count[axis],
+                                  origin[axis], direction[axis], entry);
+        crossing[axis] = next_box_cut(box->cuts[axis], box->cut_count[axis], bin[axis],
+                                      origin[axis], direction[axis]);
+    }
+
+    mesh_offset_t current = box->remainder ? entry : begin;
+    for (;;) {
+        mesh_offset_t next = exit;
+        for (size_t axis = 0; axis < 3; ++axis)
+            if (parameter_before(crossing[axis], next)) next = crossing[axis];
+        const bool at_exit = !parameter_before(next, exit);
+        if (at_exit && !box->remainder) next = finish;
+        const size_t local = (bin[0]*(box->cut_count[1] + 1) + bin[1])*
+                             (box->cut_count[2] + 1) + bin[2];
+        const alea_error_t error = emit_length(emit, context, first + local,
+                                                parameter_distance(current, next));
+        if (error != ALEA_OK) return error;
+        if (at_exit) break;
+
+        /* Advance every axis meeting at this crossing. */
+        for (size_t axis = 0; axis < 3; ++axis) {
+            if (parameter_before(next, crossing[axis])) continue;
+            if (direction[axis] > 0) ++bin[axis];
+            else --bin[axis];
+            crossing[axis] = next_box_cut(box->cuts[axis], box->cut_count[axis], bin[axis],
+                                          origin[axis], direction[axis]);
+        }
+        current = next;
+    }
+    if (box->remainder && suffix > 0) return emit_length(emit, context, last, suffix);
+    return ALEA_OK;
 }

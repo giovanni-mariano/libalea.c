@@ -16,8 +16,8 @@ static const alea_random_ray_options_t sphere = {
     .max_iterations = 100, .tolerance = 1e-12
 };
 
-/* A vacuum half-sphere and a converting half-sphere. Split the converter
- * at x=1, either in the CSG or solely in the source model. */
+/* Split the converting half-sphere at x=1 in CSG, with a planar mesh,
+ * or with a box that covers the entire converter. */
 static void solve_slabs(int overlay, observables_t* out) {
     alea_system_t* sys = alea_create();
     ASSERT(sys);
@@ -46,7 +46,15 @@ static void solve_slabs(int overlay, observables_t* out) {
     };
     const size_t map[] = {SIZE_MAX, 0, 0};
     alea_mg_coupled_t* model = NULL;
-    if (overlay) {
+    if (overlay == 2) {
+        const alea_mg_source_mesh_t meshes[2] = {{0}};
+        const alea_mg_refinement_box_t boxes[] = {
+            {.lo = {0,0,0}},
+            {.lo = {0,-2,-2}, .hi = {2,2,2}, .cut_count = {1}, .cuts = {(double[]){1}}}
+        };
+        ASSERT_EQ(alea_mg_coupled_create_refined(1, 1, 1, &blocks, 1, map, meshes,
+            boxes, 2, &model), ALEA_OK);
+    } else if (overlay) {
         const alea_mg_source_mesh_t meshes[] = {
             {0}, {.kind = ALEA_MG_MESH_X, .center = {.25,0,0},
                   .cut_count = 1, .cuts = (double[]){.75}}
@@ -98,18 +106,20 @@ TEST(source_mesh_matches_explicit_slabs) {
     observables_t x, y;
     solve_slabs(0, &x);
     if (alea_test_current_failed) return;
-    solve_slabs(1, &y);
-    if (alea_test_current_failed) return;
-    ASSERT_NEAR(x.rate, y.rate, 1e-13);
-    ASSERT_NEAR(x.multiplication, y.multiplication, 1e-10);
-    for (size_t i = 0; i < bins; ++i)
-        ASSERT_NEAR(x.sampled[i], y.sampled[i], 1e-10);
-    for (size_t i = 0; i < entries; ++i) {
-        ASSERT_NEAR(x.forward[i], y.forward[i], 1e-11);
-        ASSERT_NEAR(x.adjoint[i], y.adjoint[i], 1e-11);
-        ASSERT_NEAR(x.direct[i], y.direct[i], 1e-13);
-        ASSERT_NEAR(x.collided[i], y.collided[i], 1e-13);
-        ASSERT_NEAR(x.product[i], y.product[i], 1e-13);
+    for (int overlay = 1; overlay <= 2; ++overlay) {
+        solve_slabs(overlay, &y);
+        if (alea_test_current_failed) return;
+        ASSERT_NEAR(x.rate, y.rate, 1e-13);
+        ASSERT_NEAR(x.multiplication, y.multiplication, 1e-10);
+        for (size_t i = 0; i < bins; ++i)
+            ASSERT_NEAR(x.sampled[i], y.sampled[i], 1e-10);
+        for (size_t i = 0; i < entries; ++i) {
+            ASSERT_NEAR(x.forward[i], y.forward[i], 1e-11);
+            ASSERT_NEAR(x.adjoint[i], y.adjoint[i], 1e-11);
+            ASSERT_NEAR(x.direct[i], y.direct[i], 1e-13);
+            ASSERT_NEAR(x.collided[i], y.collided[i], 1e-13);
+            ASSERT_NEAR(x.product[i], y.product[i], 1e-13);
+        }
     }
 }
 
@@ -173,6 +183,199 @@ TEST(source_mesh_cylinder_vacuum_green_row) {
     ASSERT_EQ(collided[0], 0);
     ASSERT_EQ(collided[2], 0);
     alea_mg_coupled_destroy(model);
+    alea_destroy(sys);
+}
+
+TEST(refinement_box_matches_explicit_subcells_and_remainder) {
+    enum { regions = 11, values = 2*regions };
+    double forward[2][values], adjoint[2][values], sampled[2][regions], rates[2], mult[2];
+    double direct[2][values], collided[2][values], product[2][values];
+    double source[values], importance[values];
+    for (size_t i = 0; i < values; ++i) {
+        source[i] = .05*(1 + i % 7);
+        importance[i] = .11*(1 + i % 5);
+    }
+
+    for (int overlay = 0; overlay <= 1; ++overlay) {
+        alea_system_t* sys = alea_create();
+        ASSERT(sys);
+        const int outer = alea_sphere_surface(sys, 1, 0, 0, 0, 2);
+        const int block = alea_box_surface(sys, 2, 0,1.3, -.8,.8, -.75,.75);
+        const int interior = alea_box_surface(sys, 3, .1,1.2, -.65,.6, -.55,.65);
+        const int material = alea_add_material(sys, 1);
+        ASSERT(outer >= 0 && block >= 0 && interior >= 0 && material >= 0);
+        const alea_node_id_t vacuum = alea_intersection(sys, alea_halfspace(sys, outer, -1),
+                                                       alea_halfspace(sys, block, 1));
+        ASSERT_EQ(alea_add_cell(sys, 71, vacuum, ALEA_MATERIAL_VOID, 0, 0), 0);
+
+        double x[] = {.1,.5,1.2}, y[] = {-.65,.05,.6}, z[] = {-.55,.1,.65};
+        const double pi = acos(-1.0), vacuum_cut = -.35, block_volume = 1.3*1.6*1.5;
+        double volumes[regions] = {
+            pi*(4*vacuum_cut - vacuum_cut*vacuum_cut*vacuum_cut/3 + 16./3)
+        };
+        volumes[1] = 32*pi/3 - block_volume - volumes[0];
+        size_t local = 0;
+        for (size_t i = 0; i < 2; ++i)
+            for (size_t j = 0; j < 2; ++j)
+                for (size_t k = 0; k < 2; ++k, ++local) {
+                    if (!overlay) {
+                        const int cell = alea_box_surface(sys, 4+(int)local,
+                            x[i],x[i+1], y[j],y[j+1], z[k],z[k+1]);
+                        ASSERT(cell >= 0);
+                        ASSERT_EQ(alea_add_cell(sys, 21+(int)local, alea_halfspace(sys, cell, -1),
+                            material, -1, 0), 1+local);
+                    }
+                    volumes[2+local] = (x[i+1]-x[i])*(y[j+1]-y[j])*(z[k+1]-z[k]);
+                }
+        volumes[10] = block_volume - (x[2]-x[0])*(y[2]-y[0])*(z[2]-z[0]);
+        alea_node_id_t remaining = alea_halfspace(sys, block, -1);
+        if (!overlay)
+            remaining = alea_intersection(sys, remaining, alea_halfspace(sys, interior, 1));
+        const size_t cells = overlay ? 2 : 10;
+        ASSERT_EQ(alea_add_cell(sys, 31, remaining, material, -1, 0), cells-1);
+
+        const alea_mg_coupled_material_t blocks = {
+            .neutron = {(double[]){.8}, (double[]){.25,.04}},
+            .photon = {(double[]){.6}, (double[]){.19,-.03}},
+            .prompt_production = (double[]){.75}, .prompt_transfer = (double[]){.7,.15}
+        };
+        double mesh_cut = vacuum_cut;
+        const size_t map[10] = {SIZE_MAX};
+        const alea_mg_source_mesh_t meshes[10] = {
+            {.kind = ALEA_MG_MESH_X, .cut_count = 1, .cuts = &mesh_cut}
+        };
+        alea_mg_coupled_t* model = NULL;
+        if (overlay) {
+            alea_mg_refinement_box_t boxes[] = {
+                {.lo = {0,0,0}},
+                {.lo = {x[0],y[0],z[0]}, .hi = {x[2],y[2],z[2]},
+                 .cut_count = {1,1,1}, .cuts = {x+1,y+1,z+1}, .remainder = 1}
+            };
+            ASSERT_EQ(alea_mg_coupled_create_refined(1, 1, 1, &blocks, 1, map, meshes,
+                boxes, cells, &model), ALEA_OK);
+            boxes[1] = (alea_mg_refinement_box_t){0};
+        } else {
+            ASSERT_EQ(alea_mg_coupled_create_meshed(1, 1, 1, &blocks, 1, map, meshes,
+                cells, &model), ALEA_OK);
+        }
+        ASSERT_EQ(alea_mg_coupled_region_count(model), regions);
+        x[1] = y[1] = z[1] = mesh_cut = NAN;
+
+        alea_random_ray_result_t report;
+        double v[regions], adjoint_mult;
+        ASSERT_EQ(alea_random_ray_coupled(sys, model, source, 0, &sphere,
+            forward[overlay], sampled[overlay], &report, &mult[overlay]), ALEA_OK);
+        ASSERT(report.converged);
+        ASSERT_EQ(alea_random_ray_coupled(sys, model, importance, 1, &sphere,
+            adjoint[overlay], v, &report, &adjoint_mult), ALEA_OK);
+        ASSERT(report.converged);
+        double f = 0, a = 0;
+        for (size_t i = 0; i < values; ++i) {
+            f += forward[overlay][i]*importance[i]*sampled[overlay][i/2];
+            a += adjoint[overlay][i]*source[i]*v[i/2];
+        }
+        ASSERT(f > 0);
+        ASSERT_NEAR(f, a, 1e-10);
+
+        const alea_coupled_detector_t detector = {
+            .aperture = {{-1.3,.07,.11}, {1,0,0}, .12,.98,2,4,8,8},
+            .max_distance = 2.95, .volumes = volumes, .response = (double[]){.1,1}
+        };
+        alea_detector_result_t result;
+        ASSERT_EQ(alea_detector_response_coupled(sys, model, &detector, source, &sphere,
+            direct[overlay], collided[overlay], product[overlay], &result, &mult[overlay]), ALEA_OK);
+        ASSERT(result.forward.converged && result.adjoint.converged);
+        double folded = 0;
+        for (size_t i = 0; i < values; ++i)
+            folded += volumes[i/2]*source[i]*(direct[overlay][i]+collided[overlay][i]);
+        ASSERT(result.rate > 0 && direct[overlay][20] > 0 && collided[overlay][20] > 0);
+        ASSERT_NEAR(result.rate, folded, 1e-12);
+        rates[overlay] = result.rate;
+        alea_mg_coupled_destroy(model);
+        alea_destroy(sys);
+    }
+
+    ASSERT_NEAR(rates[0], rates[1], 1e-13);
+    ASSERT_NEAR(mult[0], mult[1], 1e-10);
+    for (size_t i = 0; i < regions; ++i)
+        ASSERT_NEAR(sampled[0][i], sampled[1][i], 1e-10);
+    for (size_t i = 0; i < values; ++i) {
+        ASSERT_NEAR(forward[0][i], forward[1][i], 1e-11);
+        ASSERT_NEAR(adjoint[0][i], adjoint[1][i], 1e-11);
+        ASSERT_NEAR(direct[0][i], direct[1][i], 1e-13);
+        ASSERT_NEAR(collided[0][i], collided[1][i], 1e-13);
+        ASSERT_NEAR(product[0][i], product[1][i], 1e-13);
+    }
+}
+
+TEST(refinement_box_rejects_invalid_models) {
+    const alea_mg_source_mesh_t mesh = {0};
+    const size_t vacuum = SIZE_MAX, unknown = 0;
+    const alea_mg_refinement_box_t valid = {.hi = {1,1,1}};
+    const alea_mg_refinement_box_t invalid[] = {
+        {.hi = {1,1,0}},
+        {.hi = {1,INFINITY,1}},
+        {.lo = {NAN,0,0}, .hi = {1,1,1}},
+        {.hi = {1,1,1}, .remainder = -1},
+        {.hi = {1,1,1}, .remainder = 2},
+        {.hi = {1,1,1}, .cut_count = {0,1}},
+        {.hi = {1,1,1}, .cut_count = {1}, .cuts = {(double[]){0}}},
+        {.hi = {1,1,1}, .cut_count = {0,1}, .cuts = {NULL,(double[]){1}}},
+        {.hi = {1,1,1}, .cut_count = {0,0,1}, .cuts = {NULL,NULL,(double[]){NAN}}},
+        {.hi = {1,1,1}, .cut_count = {2}, .cuts = {(double[]){.3,.3}}},
+        {.hi = {1,1,1}, .cut_count = {2}, .cuts = {(double[]){.4,.3}}}
+    };
+    alea_mg_coupled_t* model = NULL;
+    for (size_t i = 0; i < sizeof(invalid)/sizeof(*invalid); ++i) {
+        ASSERT_EQ(alea_mg_coupled_create_refined(1, 1, 0, NULL, 0, &vacuum, &mesh,
+            &invalid[i], 1, &model), ALEA_ERR_INVALID_ARG);
+        ASSERT_NULL(model);
+    }
+    const alea_mg_source_mesh_t with_cut = {.cut_count = 1, .cuts = (double[]){.5}};
+    ASSERT_EQ(alea_mg_coupled_create_refined(1, 1, 0, NULL, 0, &vacuum, &with_cut,
+        &valid, 1, &model), ALEA_ERR_INVALID_ARG);
+    ASSERT_EQ(alea_mg_coupled_create_refined(1, 1, 0, NULL, 0, &unknown, &mesh,
+        &valid, 1, &model), ALEA_ERR_INVALID_ARG);
+    ASSERT_EQ(alea_mg_coupled_create_refined(1, 1, 0, NULL, 0, &vacuum, &mesh,
+        NULL, 1, &model), ALEA_ERR_NULL_ARG);
+
+    alea_mg_refinement_box_t large = valid;
+    large.cut_count[0] = SIZE_MAX;
+    ASSERT_EQ(alea_mg_coupled_create_refined(1, 1, 0, NULL, 0, &vacuum, &mesh,
+        &large, 1, &model), ALEA_ERR_OVERFLOW);
+    large.cut_count[0] = SIZE_MAX/4;
+    large.cut_count[1] = 4;
+    ASSERT_EQ(alea_mg_coupled_create_refined(1, 1, 0, NULL, 0, &vacuum, &mesh,
+        &large, 1, &model), ALEA_ERR_OVERFLOW);
+    ASSERT_EQ(alea_mg_coupled_create_refined(1, 1, 0, NULL, 0, &vacuum, &mesh,
+        &valid, SIZE_MAX/sizeof(valid)+1, &model), ALEA_ERR_OVERFLOW);
+    ASSERT_NULL(model);
+}
+
+TEST(refinement_box_requires_covered_and_sampled_regions) {
+    alea_system_t* sys = alea_create();
+    ASSERT(sys);
+    const int outer = alea_sphere_surface(sys, 1, 0, 0, 0, 2);
+    ASSERT(outer >= 0);
+    ASSERT_EQ(alea_add_cell(sys, 1, alea_halfspace(sys, outer, -1), ALEA_MATERIAL_VOID, 0, 0), 0);
+    const alea_mg_source_mesh_t mesh = {0};
+    const size_t vacuum = SIZE_MAX;
+    const alea_mg_refinement_box_t boxes[] = {
+        {.lo = {-1,-2,-2}, .hi = {2,2,2}},
+        {.lo = {-3,-3,-3}, .hi = {3,3,3}, .remainder = 1}
+    };
+    for (size_t i = 0; i < sizeof(boxes)/sizeof(*boxes); ++i) {
+        alea_mg_coupled_t* model = NULL;
+        ASSERT_EQ(alea_mg_coupled_create_refined(1, 1, 0, NULL, 0, &vacuum, &mesh,
+            &boxes[i], 1, &model), ALEA_OK);
+        const double source[] = {1,0, 1,0};
+        double flux[4], v[2], mult;
+        alea_random_ray_result_t report;
+        ASSERT_EQ(alea_random_ray_coupled(sys, model, source, 0, &sphere,
+            flux, v, &report, &mult), ALEA_ERR_INVALID_STATE);
+        ASSERT(!report.converged);
+        alea_mg_coupled_destroy(model);
+    }
     alea_destroy(sys);
 }
 

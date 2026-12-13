@@ -4,13 +4,15 @@
 #include "random_ray_internal.h"
 #include "coupled_internal.h"
 #include "characteristic_geometry.h"
-#include "alea_raycast.h"
+#include "raycast/raycast.h"
 #include "rng/alea_rng.h"
+#include "util/alea_parallel.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 static const double pi = 3.14159265358979323846;
+enum { chord_grain = 1024 };
 
 static alea_error_t validate_model(alea_system_t* sys,
     const alea_random_ray_problem_t* problem, const double* excess, int materials_validated) {
@@ -51,36 +53,49 @@ static alea_error_t validate_model(alea_system_t* sys,
     return alea_characteristic_validate_geometry(sys);
 }
 
+typedef struct {
+    const alea_random_ray_options_t* options;
+    double *origins, *directions, *lengths;
+} chord_samples_t;
+
 /* Two independent uniform points on a sphere generate the cosine incidence
  * law: mu^2 = (1 - dot(n_start, n_end))/2 is uniform. */
-static alea_error_t sample_chords(const alea_random_ray_options_t* options,
-    double* origins, double* directions, double* lengths) {
-    for (size_t i = 0; i < options->ray_count; ++i) {
+static int sample_chords(void* opaque, size_t worker, size_t begin, size_t end) {
+    (void)worker;
+    const chord_samples_t* samples = opaque;
+    const alea_random_ray_options_t* options = samples->options;
+    for (size_t i = begin; i < end; ++i) {
         double points[2][3];
-        for (size_t end = 0; end < 2; ++end) {
+        for (size_t endpoint = 0; endpoint < 2; ++endpoint) {
             double u, v;
             if (alea_rng_uniform53_at(ALEA_RNG_PHILOX4X32_10, options->seed,
-                    ALEA_RNG_DOMAIN_TRANSPORT_SOURCE_POSITION, i, 2*end, &u) ||
+                    ALEA_RNG_DOMAIN_TRANSPORT_SOURCE_POSITION, i, 2*endpoint, &u) ||
                 alea_rng_uniform53_at(ALEA_RNG_PHILOX4X32_10, options->seed,
-                    ALEA_RNG_DOMAIN_TRANSPORT_SOURCE_POSITION, i, 2*end+1, &v))
-                return ALEA_ERR_INVALID_STATE;
+                    ALEA_RNG_DOMAIN_TRANSPORT_SOURCE_POSITION, i, 2*endpoint+1, &v))
+                return -1;
             double z = 2*u - 1;
             double radial = sqrt(1 - z*z);
-            points[end][0] = radial * cos(2*pi*v);
-            points[end][1] = radial * sin(2*pi*v);
-            points[end][2] = z;
+            points[endpoint][0] = radial * cos(2*pi*v);
+            points[endpoint][1] = radial * sin(2*pi*v);
+            points[endpoint][2] = z;
         }
-        double* direction = directions + 3*i;
+        double* direction = samples->directions + 3*i;
         for (int k = 0; k < 3; ++k) {
-            origins[3*i+k] = options->center[k] + options->radius * points[0][k];
+            samples->origins[3*i+k] = options->center[k] + options->radius * points[0][k];
             direction[k] = points[1][k] - points[0][k];
         }
         double norm = hypot(hypot(direction[0], direction[1]), direction[2]);
-        if (!(norm > 0)) return ALEA_ERR_INVALID_STATE;
-        lengths[i] = options->radius * norm;
+        if (!(norm > 0)) return -1;
+        samples->lengths[i] = options->radius * norm;
         for (int k = 0; k < 3; ++k) direction[k] /= norm;
     }
-    return ALEA_OK;
+    return 0;
+}
+
+static alea_error_t chord_parallel_error(alea_parallel_status_t status) {
+    if (status == ALEA_PARALLEL_OK) return ALEA_OK;
+    if (status == ALEA_PARALLEL_ALLOCATION_FAILED) return ALEA_ERR_OUT_OF_MEMORY;
+    return ALEA_ERR_INVALID_STATE;
 }
 
 /* Both sampled chords and aperture rays use the same cell-to-region map.
@@ -102,7 +117,11 @@ alea_error_t alea_rr_trace_row(alea_system_t* sys, const alea_mg_coupled_t* mode
         double end = fmin(exit_t[j], limit);
         if (!(end > position)) return ALEA_ERR_INVALID_STATE;
         alea_error_t error;
-        if (model && model->meshes)
+        const alea_mg_refinement_box_t* box = model && model->boxes ? &model->boxes[cell] : NULL;
+        if (box && box->lo[0] < box->hi[0])
+            error = alea_mg_split_box(box, model->first_region[cell],
+                                      origin, direction, position, end, emit, context);
+        else if (model && model->meshes)
             error = alea_mg_split(&model->meshes[cell], model->first_region[cell],
                                   origin, direction, position, end, emit, context);
         else
@@ -120,58 +139,147 @@ typedef struct {
     size_t count, capacity;
 } chord_segments_t;
 
+static int chord_capacity_valid(size_t capacity) {
+    return capacity <= SIZE_MAX / sizeof(double) && capacity <= SIZE_MAX / sizeof(size_t);
+}
+
+static alea_error_t reserve_chord_segments(chord_segments_t* segments, size_t capacity) {
+    if (!chord_capacity_valid(capacity)) return ALEA_ERR_OVERFLOW;
+    if (!capacity) return ALEA_OK;
+    size_t* indices = realloc(segments->indices, capacity*sizeof(*indices));
+    if (!indices) return ALEA_ERR_OUT_OF_MEMORY;
+    segments->indices = indices;
+    double* lengths = realloc(segments->lengths, capacity*sizeof(*lengths));
+    if (!lengths) return ALEA_ERR_OUT_OF_MEMORY;
+    segments->lengths = lengths;
+    segments->capacity = capacity;
+    return ALEA_OK;
+}
+
+static void free_chord_segments(chord_segments_t* segments) {
+    free(segments->lengths);
+    free(segments->indices);
+    *segments = (chord_segments_t){0};
+}
+
 static alea_error_t append_chord(void* context, size_t region, double length) {
     chord_segments_t* segments = context;
     if (segments->count == segments->capacity) {
-        if (segments->capacity > SIZE_MAX / 2 / sizeof(double) ||
-            segments->capacity > SIZE_MAX / 2 / sizeof(size_t)) return ALEA_ERR_OVERFLOW;
-        size_t capacity = 2*segments->capacity;
-        size_t* indices = realloc(segments->indices, capacity*sizeof(*indices));
-        if (!indices) return ALEA_ERR_OUT_OF_MEMORY;
-        segments->indices = indices;
-        double* lengths = realloc(segments->lengths, capacity*sizeof(*lengths));
-        if (!lengths) return ALEA_ERR_OUT_OF_MEMORY;
-        segments->lengths = lengths;
-        segments->capacity = capacity;
+        if (segments->capacity > SIZE_MAX / 2) return ALEA_ERR_OVERFLOW;
+        const size_t capacity = segments->capacity ? 2*segments->capacity : 1;
+        const alea_error_t error = reserve_chord_segments(segments, capacity);
+        if (error != ALEA_OK) return error;
     }
     segments->indices[segments->count] = region;
     segments->lengths[segments->count++] = length;
     return ALEA_OK;
 }
 
-static alea_error_t solve_tracks(alea_system_t* sys, const alea_raycast_batch_result_t* batch,
-    const double* origins, const double* chords, const double* directions,
-    const alea_random_ray_options_t* options, const alea_random_ray_problem_t* problem,
+typedef struct {
+    chord_segments_t segments;
+    size_t begin, end;
+    alea_error_t error;
+} chord_chunk_t;
+
+typedef struct {
+    alea_system_t* sys;
+    const alea_mg_coupled_t* model;
+    const alea_raycast_batch_result_t* batch;
+    const chord_samples_t* samples;
+    uint64_t* offsets;
+    chord_chunk_t* chunks;
+    double epsilon;
+} chord_mapping_t;
+
+static int map_chords(void* opaque, size_t worker, size_t begin, size_t end) {
+    const chord_mapping_t* mapping = opaque;
+    const chord_samples_t* samples = mapping->samples;
+    const uint64_t* rows = alea_raycast_batch_ray_offsets(mapping->batch);
+    chord_chunk_t chunk = {.begin = begin, .end = end};
+    chunk.error = reserve_chord_segments(&chunk.segments, (size_t)(rows[end] - rows[begin]));
+    for (size_t i = begin; i < end && chunk.error == ALEA_OK; ++i) {
+        chunk.error = alea_rr_trace_row(mapping->sys, mapping->model, mapping->batch, i,
+            samples->origins+3*i, samples->directions+3*i, samples->lengths[i],
+            mapping->epsilon, append_chord, &chunk.segments);
+        mapping->offsets[i+1] = chunk.segments.count;
+    }
+    mapping->chunks[worker] = chunk;
+    /* A failed range stops locally so the caller can report the first
+     * failing range in ray order regardless of worker scheduling. */
+    return 0;
+}
+
+static alea_error_t merge_chords(chord_chunk_t* chunks, size_t count,
+    uint64_t* offsets, chord_segments_t* segments) {
+    size_t total = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (chunks[i].error != ALEA_OK) return chunks[i].error;
+        if (chunks[i].segments.count > SIZE_MAX - total) return ALEA_ERR_OVERFLOW;
+        total += chunks[i].segments.count;
+    }
+    if (count == 1) {
+        *segments = chunks[0].segments;
+        chunks[0].segments = (chord_segments_t){0};
+        return ALEA_OK;
+    }
+    alea_error_t error = reserve_chord_segments(segments, total);
+    if (error != ALEA_OK) return error;
+    for (size_t i = 0; i < count; ++i) {
+        chord_chunk_t* chunk = &chunks[i];
+        const size_t dst = segments->count, length = chunk->segments.count;
+        if (!length) continue;
+        memcpy(segments->indices + dst, chunk->segments.indices, length*sizeof(*segments->indices));
+        memcpy(segments->lengths + dst, chunk->segments.lengths, length*sizeof(*segments->lengths));
+        for (size_t ray = chunk->begin; ray < chunk->end; ++ray) offsets[ray+1] += dst;
+        segments->count += length;
+        free_chord_segments(&chunk->segments);
+    }
+    return ALEA_OK;
+}
+
+/* Own the raycast batch and release it before allocating the compact tracks. */
+static alea_error_t solve_tracks(alea_system_t* sys, alea_raycast_batch_result_t* batch,
+    const chord_samples_t* samples, size_t workers, const alea_random_ray_problem_t* problem,
     const alea_mg_coupled_t* model, alea_rr_solve_fn solve, void* context) {
-    size_t n = alea_raycast_batch_segment_count(batch);
-    if (!n) return ALEA_ERR_INVALID_STATE;
-    if (n > SIZE_MAX / sizeof(double) || n > SIZE_MAX / sizeof(size_t))
-        return ALEA_ERR_OVERFLOW;
-    uint64_t* offsets = malloc((options->ray_count + 1) * sizeof(*offsets));
-    chord_segments_t segments = {
-        .indices = malloc(n * sizeof(size_t)), .lengths = malloc(n * sizeof(double)),
-        .capacity = n
-    };
-    alea_error_t error = ALEA_ERR_OUT_OF_MEMORY;
-    if (!offsets || !segments.indices || !segments.lengths) goto done;
-    offsets[0] = 0;
-    for (size_t i = 0; i < options->ray_count; ++i) {
-        error = alea_rr_trace_row(sys, model, batch, i, origins+3*i, directions+3*i,
-            chords[i], 1e-10 * options->radius, append_chord, &segments);
-        if (error != ALEA_OK) goto done;
-        offsets[i+1] = segments.count;
+    const alea_random_ray_options_t* options = samples->options;
+    const size_t n = alea_raycast_batch_segment_count(batch);
+    alea_error_t error = !n ? ALEA_ERR_INVALID_STATE : ALEA_OK;
+    if (!chord_capacity_valid(n) || workers > SIZE_MAX / sizeof(chord_chunk_t))
+        error = ALEA_ERR_OVERFLOW;
+
+    uint64_t* offsets = NULL;
+    chord_chunk_t serial = {0}, *chunks = &serial;
+    if (error == ALEA_OK) {
+        offsets = malloc((options->ray_count + 1) * sizeof(*offsets));
+        if (workers > 1) chunks = calloc(workers, sizeof(*chunks));
+        if (!offsets || !chunks) error = ALEA_ERR_OUT_OF_MEMORY;
+    }
+    if (error == ALEA_OK) {
+        offsets[0] = 0;
+        chord_mapping_t mapping = {sys, model, batch, samples, offsets, chunks, 1e-10 * options->radius};
+        if (workers == 1) map_chords(&mapping, 0, 0, options->ray_count);
+        else error = chord_parallel_error(alea_parallel_for(options->ray_count, chord_grain,
+            workers, ALEA_PARALLEL_STATIC_BLOCK, map_chords, &mapping, NULL));
+    }
+    alea_raycast_batch_result_destroy(batch);
+
+    chord_segments_t segments = {0};
+    if (error == ALEA_OK) error = merge_chords(chunks, workers, offsets, &segments);
+    if (chunks && chunks != &serial) {
+        for (size_t i = 0; i < workers; ++i) free_chord_segments(&chunks[i].segments);
+        free(chunks);
+    } else {
+        free_chord_segments(&serial.segments);
     }
     /* With 4pi-scaled angular flux, the boundary measure per ray is
      * surface area times pi / (4pi N), i.e. projected area / N. */
     const alea_rr_tracks_t tracks = {
-        .ray_count = options->ray_count, .offsets = offsets, .directions = directions,
+        .ray_count = options->ray_count, .offsets = offsets, .directions = samples->directions,
         .region_indices = segments.indices, .lengths = segments.lengths,
         .weight = pi * options->radius * options->radius / options->ray_count
     };
-    error = solve(&tracks, problem, options, context);
-done:
-    free(segments.lengths);
-    free(segments.indices);
+    if (error == ALEA_OK) error = solve(&tracks, problem, options, context);
+    free_chord_segments(&segments);
     free(offsets);
     return error;
 }
@@ -193,27 +301,34 @@ alea_error_t alea_rr_with_tracks(alea_system_t* sys,
         return ALEA_ERR_INVALID_ARG;
     for (int k = 0; k < 3; ++k)
         if (!isfinite(options->center[k])) return ALEA_ERR_INVALID_ARG;
-    if (rays > SIZE_MAX / (7 * sizeof(double))) return ALEA_ERR_OVERFLOW;
+    if (rays > SIZE_MAX / (7 * sizeof(double)) || rays >= SIZE_MAX / sizeof(uint64_t))
+        return ALEA_ERR_OVERFLOW;
     alea_error_t error = validate_model(sys, problem, excess, model != NULL);
     if (error != ALEA_OK) return error;
 
     double* origins = malloc(7 * rays * sizeof(double));
     if (!origins) return ALEA_ERR_OUT_OF_MEMORY;
-    double* directions = origins + 3*rays;
-    double* chords = directions + 3*rays;
+    chord_samples_t samples = {options, origins, origins + 3*rays, origins + 6*rays};
     alea_raycast_batch_result_t* batch = alea_raycast_batch_result_create();
-    error = batch ? sample_chords(options, origins, directions, chords) :
-                    ALEA_ERR_OUT_OF_MEMORY;
+    const size_t workers = alea_parallel_effective_workers(rays, chord_grain, 0);
+    if (!batch) error = ALEA_ERR_OUT_OF_MEMORY;
+    else if (workers == 1) {
+        if (sample_chords(&samples, 0, 0, rays) != 0) error = ALEA_ERR_INVALID_STATE;
+    } else {
+        error = chord_parallel_error(alea_parallel_for(rays, chord_grain, workers,
+            ALEA_PARALLEL_STATIC_BLOCK, sample_chords, &samples, NULL));
+    }
     const alea_raycast_batch_options_t request = {
         .struct_size = sizeof(request), .projected_depth = -1
     };
-    if (error == ALEA_OK && alea_raycast_hier_batch(sys, origins, directions,
-            rays, 2*options->radius, &request, batch) != 0)
+    const alea_ray_batch_query_t query = {.kind = ALEA_RAY_QUERY_SEGMENTS, .t_maxs = samples.lengths};
+    if (error == ALEA_OK && alea_raycast_hier_batch_query_nocache(sys, origins, samples.directions,
+            rays, &query, &request, batch) != 0)
         error = ALEA_ERR_INVALID_STATE;
     if (error == ALEA_OK)
-        error = solve_tracks(sys, batch, origins, chords, directions, options, problem, model,
-                             solve, context);
-    alea_raycast_batch_result_destroy(batch);
+        error = solve_tracks(sys, batch, &samples, workers, problem, model, solve, context);
+    else
+        alea_raycast_batch_result_destroy(batch);
     free(origins);
     return error;
 }

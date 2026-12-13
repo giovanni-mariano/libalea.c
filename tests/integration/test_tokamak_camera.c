@@ -13,7 +13,7 @@
  * allow a single conversion, leaving an independent collision integral. */
 enum { layers = 6, strips = 2, bands = 6,
        max_refine = 2, cells = 2 + layers*strips*max_refine*max_refine,
-       regions = 3 + layers*strips*bands*max_refine*max_refine*max_refine,
+       regions = 3500, /* room for the local boxes and the uniform study */
        entries = regions*CAM_BINS };
 typedef struct {
     alea_system_t* sys;
@@ -27,7 +27,40 @@ static double edge(const double* edges, int index, int refine) {
     return index % refine ? (edges[i] + edges[i+1])/2 : edges[i];
 }
 
-static void build_camera(camera_t* camera, int refine) {
+/* Keep the D026 CSG intact. The accepted cone has transverse reach
+ * disk_radius + (CAM_X - x)*tan(acos(CAM_MU)). Outside that reach the
+ * metal cannot send a secondary directly to either aperture. */
+typedef struct { double x[2], y[6], z[33]; } local_cuts_t;
+
+static size_t local_box(int layer, int side, alea_mg_refinement_box_t* box,
+                        local_cuts_t* cuts) {
+    size_t ny = cam_local_ny(layer, side);
+    if (!ny) return 1;
+    size_t nx = cam_local_nx(layer, side);
+    size_t nz = cam_local_nz(side);
+    const double* y = side ? cam_side_y : cam_core_y;
+    const double* z = side ? cam_side_z : cam_core_z;
+    double lo = cam_x_edges[layer], hi = cam_x_edges[layer+1];
+    for (size_t i = 1; i < nx; ++i) cuts->x[i-1] = lo + i*(hi-lo)/nx;
+    for (size_t i = 1; i < ny; ++i) {
+        cuts->y[ny-1-i] = -y[i];
+        cuts->y[ny-2+i] = y[i];
+    }
+    for (size_t i = 0; i < nz; ++i) {
+        cuts->z[nz-1-i] = -z[i];
+        cuts->z[nz-1+i] = z[i];
+    }
+    *box = (alea_mg_refinement_box_t){
+        .lo = {lo,-y[ny],-CAM_Z}, .hi = {hi,y[ny],CAM_Z},
+        .cut_count = {nx-1,2*(ny-1),2*nz-1},
+        .cuts = {cuts->x,cuts->y,cuts->z}, .remainder = side
+    };
+    return nx*(2*ny-1)*2*nz + side;
+}
+
+static void build_camera(camera_t* camera, int factor) {
+    int local = factor == 0;
+    int refine = local ? 1 : factor;
     ASSERT(refine == 1 || refine == 2);
     int nx = layers*refine, ny = strips*refine, nz = bands*refine;
     int cell_count = 2 + nx*ny;
@@ -64,6 +97,9 @@ static void build_camera(camera_t* camera, int refine) {
     alea_mg_source_mesh_t mesh[cells] = {
         {.kind = ALEA_MG_MESH_Z, .cut_count = 1, .cuts = &midplane}
     };
+    alea_mg_refinement_box_t boxes[cells] = {0};
+    local_cuts_t cuts[cells];
+    if (local) camera->count = 3;
     size_t map[cells] = {SIZE_MAX, SIZE_MAX};
     int material[] = {alea_add_material(sys, 1), alea_add_material(sys, 2)};
     ASSERT(material[0] >= 0 && material[1] >= 0);
@@ -81,6 +117,12 @@ static void build_camera(camera_t* camera, int refine) {
             if (side+1 < ny) part = alea_intersection(sys, part, alea_halfspace(sys, strip[side], -1));
             ASSERT_EQ(alea_add_cell(sys, 10+cell, part, material[m], -1, 0), cell);
             map[cell] = m;
+            if (local) {
+                if (l == 2 && !side) camera->joint_region = camera->count;
+                camera->count += local_box(l, side, &boxes[cell], &cuts[cell]);
+                ASSERT(camera->count <= regions);
+                continue;
+            }
             mesh[cell] = (alea_mg_source_mesh_t){
                 .kind = ALEA_MG_MESH_Z, .cut_count = nz-1, .cuts = heights
             };
@@ -99,8 +141,13 @@ static void build_camera(camera_t* camera, int refine) {
             .prompt_production = prompt[m], .prompt_transfer = prompt[m]
         };
     }
-    ASSERT_EQ(alea_mg_coupled_create_meshed(2, 1, 0, blocks, 2, map, mesh, cell_count, &camera->model),
-              ALEA_OK);
+    if (local) {
+        ASSERT_EQ(alea_mg_coupled_create_refined(2, 1, 0, blocks, 2, map, mesh, boxes,
+                                                 cell_count, &camera->model), ALEA_OK);
+    } else {
+        ASSERT_EQ(alea_mg_coupled_create_meshed(2, 1, 0, blocks, 2, map, mesh,
+                                               cell_count, &camera->model), ALEA_OK);
+    }
     ASSERT_EQ(alea_mg_coupled_region_count(camera->model), camera->count);
     /* Passive regions use zero scoring volume. Only the two plasma
      * source columns are needed. Mesh bins run from negative z upward. */
@@ -216,6 +263,31 @@ static void integrate_weights(const camera_t* cam, int channel, int q, weights_t
     alea_raycast_batch_result_destroy(batch);
 }
 
+typedef alea_rr_estimate_t camera_rates_t[CAM_CHANNELS][CAM_BINS];
+
+static void sample_camera(const camera_t* camera, size_t chords, uint64_t seed,
+                          const weights_t w[][CAM_CHANNELS], int rules,
+                          size_t sample, camera_rates_t* rates) {
+    const alea_random_ray_options_t options = {
+        .radius = CAM_BOUNDARY, .seed = seed, .ray_count = chords,
+        .max_iterations = 8, .tolerance = 1e-11
+    };
+    double flux[entries], volumes[regions], production;
+    alea_random_ray_result_t report;
+    ASSERT_EQ(alea_random_ray_coupled(camera->sys, camera->model, camera->source,
+        0, &options, flux, volumes, &report, &production), ALEA_OK);
+    ASSERT(report.converged);
+    for (int q = 0; q < rules; ++q)
+        for (int c = 0; c < CAM_CHANNELS; ++c)
+            for (int b = 0; b < CAM_BINS; ++b) {
+                const double* coeff = w[q][c].value[b];
+                double rate = coeff[1];
+                for (size_t r = 3; r < camera->count; ++r)
+                    rate += flux[CAM_BINS*r]*coeff[r];
+                ASSERT_EQ(alea_rr_update_estimate(&rates[q][c][b], sample, rate), ALEA_OK);
+            }
+}
+
 static void study_mesh(const camera_t* camera, int refine, const cam_reference_t* baseline,
                        int extended, int full) {
     weights_t w[2][CAM_CHANNELS] = {0};
@@ -233,24 +305,8 @@ static void study_mesh(const camera_t* camera, int refine, const cam_reference_t
         size_t repeats = k == 3 ? 16 : (full || extended ? 5 : 4);
         uint64_t seed = k == 3 ? 9101 : 9001;
         for (size_t i = 0; i < repeats; ++i) {
-            const alea_random_ray_options_t options = {
-                .radius = CAM_BOUNDARY, .seed = seed+i, .ray_count = counts[k],
-                .max_iterations = 8, .tolerance = 1e-11
-            };
-            double flux[entries], volumes[regions], production;
-            alea_random_ray_result_t report;
-            ASSERT_EQ(alea_random_ray_coupled(camera->sys, camera->model, camera->source,
-                0, &options, flux, volumes, &report, &production), ALEA_OK);
-            ASSERT(report.converged);
-            for (int q = 0; q <= full; ++q)
-                for (int c = 0; c < CAM_CHANNELS; ++c)
-                    for (int b = 0; b < CAM_BINS; ++b) {
-                        const double* coeff = w[q][c].value[b];
-                        double rate = coeff[1];
-                        for (size_t r = 3; r < camera->count; ++r)
-                            rate += flux[CAM_BINS*r]*coeff[r];
-                        ASSERT_EQ(alea_rr_update_estimate(&rates[q][c][b], i+1, rate), ALEA_OK);
-                    }
+            sample_camera(camera, counts[k], seed+i, w, full+1, i+1, rates);
+            if (alea_test_current_failed) return;
         }
         for (int q = 0; q <= full; ++q)
             for (int c = 0; c < CAM_CHANNELS; ++c)
@@ -350,6 +406,67 @@ TEST(camera_convergence) {
         if (alea_test_current_failed) return;
     }
     if (full) printf("\n");
+}
+
+TEST(camera_local_refinement) {
+    /* Prove the omitted strips and box remainders cannot contribute.
+     * The last layer stays entirely within the corresponding bore. */
+    const double slope = sqrt(1-CAM_MU*CAM_MU)/CAM_MU;
+    for (int l = 0; l < layers; ++l) {
+        const double reach = CAM_DISK + (CAM_X-cam_x_edges[l])*slope;
+        ASSERT(reach < cam_side_y[cam_local_ny(l, 1)]);
+        if (!cam_local_ny(l, 0)) ASSERT(reach < CAM_BORE);
+    }
+    camera_t camera = {0};
+    build_camera(&camera, 0);
+    if (alea_test_current_failed) return;
+    ASSERT_EQ(camera.count, 3440);
+    weights_t w[CAM_CHANNELS] = {0};
+    for (int c = 0; c < CAM_CHANNELS; ++c) {
+        integrate_weights(&camera, c, 1, &w[c]);
+        if (alea_test_current_failed) return;
+        ASSERT_NEAR(w[c].value[CAM_FAST][1], c == CAM_UPPER ? 3.2127374e-5 : 1.39221e-5, 1e-10);
+    }
+    const char* mode = getenv("ALEA_CAMERA_LOCAL");
+    int precision = mode && strcmp(mode, "precision") == 0;
+    int extended = precision || (mode && strcmp(mode, "1") == 0);
+    cam_projection_t p;
+    ASSERT_EQ(cam_local_projection(extended ? 4000000 : 50000, 17321, &p), 0);
+    for (int c = 0; c < CAM_CHANNELS; ++c)
+        for (int b = CAM_SLOW; b < CAM_BINS; ++b) {
+            cam_estimate_t a = p.point[CAM_ALL].bin[c][b];
+            cam_estimate_t d = p.delta[CAM_ALL].bin[c][b];
+            ASSERT(a.mean > 0 && d.se > 0);
+            if (extended) ASSERT(fabs(d.mean) + 3*d.se < .01*a.mean);
+            else ASSERT(fabs(d.mean) < .01*a.mean + 4*d.se);
+        }
+    if (extended) {
+        const size_t repeats = precision ? 48 : 5;
+        const size_t seed = precision ? 9201 : 9001;
+        camera_rates_t rates = {0};
+        printf("\n    %zu material bins\n", camera.count-3);
+        for (size_t i = 0; i < repeats; ++i) {
+            sample_camera(&camera, 1048576, seed+i, &w, 1, i+1, &rates);
+            if (alea_test_current_failed) return;
+            printf("    Finished seed %zu\n", seed+i);
+            fflush(stdout);
+        }
+        for (int c = 0; c < CAM_CHANNELS; ++c)
+            for (int b = CAM_SLOW; b < CAM_BINS; ++b) {
+                cam_estimate_t a = p.point[CAM_ALL].bin[c][b];
+                cam_estimate_t m = p.projected[CAM_ALL].bin[c][b];
+                cam_estimate_t d = p.delta[CAM_ALL].bin[c][b];
+                alea_rr_estimate_t r = rates[c][b];
+                printf("    %d %d  loss %.4f%%  projected %.6f +/- %.6f  RR %.6f +/- %.6f\n",
+                       c, b, -100*d.mean/a.mean, 1e6*m.mean, 1e6*m.se,
+                       1e6*r.mean, 1e6*r.standard_error);
+                ASSERT(r.mean > 0 && r.standard_error > 0);
+                if (precision) ASSERT(r.standard_error < .01*r.mean);
+                ASSERT_NEAR(r.mean, m.mean, .001*m.mean + 4*hypot(m.se, r.standard_error));
+            }
+    }
+    alea_mg_coupled_destroy(camera.model);
+    alea_destroy(camera.sys);
 }
 
 TEST_MAIN()

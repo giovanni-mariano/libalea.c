@@ -145,16 +145,33 @@ static cam_interval_t refined_interval(double coordinate, const double edges[],
 
 static int projected_point(cam_vec_t collision, unsigned refine, uint64_t* rng, cam_vec_t* point) {
     const double abs_y = fabs(collision.y);
-    const cam_interval_t x = refined_interval(collision.x, cam_x_edges,
-        sizeof cam_x_edges / sizeof *cam_x_edges, refine);
-    const cam_interval_t z = refined_interval(collision.z, cam_z_edges,
-        sizeof cam_z_edges / sizeof *cam_z_edges, refine);
-    cam_interval_t y = refined_interval(abs_y, cam_y_edges,
-        sizeof cam_y_edges / sizeof *cam_y_edges, refine);
-    if (refine == 2 && abs_y < cam_y_edges[1]) {
-        /* Match the RR cut that avoids an empty voxel inside each bore. */
-        y = abs_y < CAM_BORE ? (cam_interval_t){cam_y_edges[0], CAM_BORE}
-                            : (cam_interval_t){CAM_BORE, cam_y_edges[1]};
+    cam_interval_t x, y, z;
+    if (!refine) {
+        /* Only points visible from the aperture occur in the paired integral.
+         * Reflect in y by source symmetry. Keep z on its original side. */
+        int layer = 0;
+        while (layer < 5 && collision.x >= cam_x_edges[layer+1]) ++layer;
+        const int side = abs_y >= cam_y_edges[1];
+        const size_t ny = cam_local_ny(layer, side);
+        const double* ye = side ? cam_side_y : cam_core_y;
+        if (!ny || abs_y >= ye[ny]) return -1;
+        x = refined_interval(collision.x, cam_x_edges, 7, cam_local_nx(layer, side));
+        y = refined_interval(abs_y, ye, ny+1, 1);
+        z = refined_interval(fabs(collision.z), side ? cam_side_z : cam_core_z,
+                             cam_local_nz(side)+1, 1);
+        if (collision.z < 0) z = (cam_interval_t){-z.hi, -z.lo};
+    } else {
+        x = refined_interval(collision.x, cam_x_edges,
+            sizeof cam_x_edges / sizeof *cam_x_edges, refine);
+        z = refined_interval(collision.z, cam_z_edges,
+            sizeof cam_z_edges / sizeof *cam_z_edges, refine);
+        y = refined_interval(abs_y, cam_y_edges,
+            sizeof cam_y_edges / sizeof *cam_y_edges, refine);
+        if (refine == 2 && abs_y < cam_y_edges[1]) {
+            /* Match the RR cut that avoids an empty voxel inside each bore. */
+            y = abs_y < CAM_BORE ? (cam_interval_t){cam_y_edges[0], CAM_BORE}
+                                : (cam_interval_t){CAM_BORE, cam_y_edges[1]};
+        }
     }
 
     /* Each x bin is within one material. The two cylindrical exclusions are
@@ -260,8 +277,8 @@ int cam_reference(size_t histories, uint64_t seed, cam_reference_t* result) {
     return 0;
 }
 
-int cam_projection(size_t histories, uint64_t seed, unsigned refine, cam_projection_t* result) {
-    if (!histories || !refine || !result) return -1;
+static int projection(size_t histories, uint64_t seed, unsigned refine, cam_projection_t* result) {
+    if (!histories || !result) return -1;
 
     uint64_t rng = seed;
     /* Jump half the SplitMix64 period with its odd increment. Rejection draws
@@ -304,4 +321,12 @@ int cam_projection(size_t histories, uint64_t seed, unsigned refine, cam_project
         }
     }
     return 0;
+}
+
+int cam_projection(size_t histories, uint64_t seed, unsigned refine, cam_projection_t* result) {
+    return refine ? projection(histories, seed, refine, result) : -1;
+}
+
+int cam_local_projection(size_t histories, uint64_t seed, cam_projection_t* result) {
+    return projection(histories, seed, 0, result);
 }

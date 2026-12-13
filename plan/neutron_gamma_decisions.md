@@ -749,3 +749,148 @@ then mean and standard error pairs for pointwise, averaged and averaged minus
 pointwise rates. RR rows give mesh factor, chords, aperture factor, sets,
 channel, bin, mean and standard error. Channels start at zero for upper and
 one for lower. Bins 0, 1 and 2 denote fast neutrons, slow neutrons and photons.
+
+## D026c Refine selected parts of the camera without changing the CSG
+
+2026-12-13 · User-defined local mesh for coupled transport
+
+Use [alea_mg_coupled_create_refined](../include/alea_multigroup.h) for a
+rectilinear box per selected cell. Pass a zero box for cells that keep their
+D024 mesh. A selected cell must have zero D024 cuts. Give the box bounds
+and nonuniform cut planes in global cm. The constructor copies the arrays.
+The CSG clips every region to its material cell.
+
+Within a cell, index the bins as `(ix * ny + iy) * nz + iz`. Each axis
+includes its lower face and excludes its upper face. With `remainder = 1`,
+all the material outside the box shares one additional region at the end.
+With `remainder = 0`, cover the whole cell. The solver rejects uncovered
+segments beyond endpoint roundoff and fails if any declared region receives
+no chord length. This includes empty regions inside voids and empty remainders.
+Continue to supply physical clipped volumes for the Green coefficients.
+
+For example, the following box creates eight interior bins and a ninth
+exterior region in a larger material cell.
+
+```c
+const double cut[] = {0.0};
+const alea_mg_refinement_box_t box = {
+    .lo = {-1,-1,-1}, .hi = {1,1,1},
+    .cut_count = {1,1,1}, .cuts = {cut,cut,cut}, .remainder = 1
+};
+```
+
+[Transport tests](../tests/integration/test_source_regions.c) compare a
+nonuniform 2 × 2 × 2 box and its remainder to explicit CSG cells. They check
+sampled volumes, weighted reciprocity, the forward and adjoint fields,
+direct and collided Green coefficients, contributions and folded rates.
+The splitter preserves the order of repeated crossings in both directions.
+
+### Camera study
+
+Keep the original 14 CSG cells. Within each x layer, refine the central
+strip around both bores and part of the outer strip. Choose the lateral
+extent using the disk radius plus the distance to the disk times the tangent
+of the acceptance half-angle. The final layer sees only the inside of the
+bores. The test verifies this bound. A multiple-scattering problem would
+also need to resolve material beyond this cone.
+
+The local mesh has 3,437 material regions plus two plasma regions and one
+exterior. That is 25.4% fewer material bins than the nominal 4× uniform
+grid (4,608) and 90.7% fewer than the 8× grid (36,864). The uniform counts
+are before removing empty bins. D026b evaluated those grids by integration
+only, so these counts do not measure a speedup.
+
+The independent collision integral uses four million paired histories with
+seed 17321, separate from the layout trials. The projection loss measures
+the change in response caused by averaging incident flux within a region.
+It is below 1% in all four cases, including three standard errors of the
+paired difference. This check covers a synthetic single-collision camera.
+
+[Independent seed results](tokamak_camera_local.csv) · [Convergence plot](tokamak_camera_local.png)
+
+Each of 48 independent Random Ray sets uses 1,048,576 chords, for 50,331,648
+chords in total. The five-set pilot (9001–9005) gave relative standard errors
+of 1.65–2.62%. The table uses only the subsequent series (9201–9248).
+Rates are counts per million source neutrons. The ± values give one standard
+error across sets. The last column compares the Random Ray mean to the
+pointwise reference.
+
+| Signal | Pointwise | Mesh average | Spatial loss | Random Ray | Relative SE | Difference |
+|---|---:|---:|---:|---:|---:|---:|
+| Upper slow neutron | 0.58963 | 0.58503 | 0.78% | 0.58157 ± 0.00518 | 0.89% | −1.37% |
+| Upper photon | 1.19277 | 1.18411 | 0.73% | 1.17706 ± 0.01010 | 0.86% | −1.32% |
+| Lower slow neutron | 0.51120 | 0.50720 | 0.78% | 0.50235 ± 0.00409 | 0.82% | −1.73% |
+| Lower photon | 1.03516 | 1.02761 | 0.73% | 1.01760 ± 0.00805 | 0.79% | −1.70% |
+
+The Random Ray means lie within 1.2 combined standard errors of the
+mesh-averaged integral. The separate spatial and statistical targets are
+met. Total accuracy within 1% remains unproven. Detector bins share
+histories, so their deviations are correlated. Prioritize reducing the
+chord cost in D026d before considering automated gradient or adjoint
+refinement. The acceptance cone alone cannot guide multiple scattering.
+
+Run the following commands at the repository root. Set
+`ALEA_CAMERA_LOCAL=1` for the shorter pilot. The plotting script reads the
+saved seed series and the D026b log. The 48 sets were evaluated in six
+batches of eight and combined in seed order.
+
+```sh
+make bin/tests/integration/test_tokamak_camera
+ALEA_CAMERA_LOCAL=precision ALEA_HIER_MEMORY_RESERVE_MB=96 bin/tests/integration/test_tokamak_camera camera_local_refinement
+python3 tests/reference/plot_camera_local.py
+```
+
+## D026c.1 Reduce the cost of constructing Random Ray tracks
+
+2026-12-13 · Chord generation, flight limits and region mapping
+
+Keep the existing cosine incidence law and Philox stream. Index each
+endpoint draw by the global ray number so worker scheduling cannot change
+the sample. Supply each chord length in cm to the existing internal segment
+query. The old call traced up to the sphere diameter even for short chords.
+Keep the physical endpoint check when converting returned rows to tracks.
+
+Parallelize track construction with the existing TinyPar executor. Preserve
+the original ray order and the direction of travel within every ray. This
+keeps downstream reductions in the same order, including for the discrete
+adjoint and forward–adjoint product. Keep aperture quadrature, transport
+iteration, public interfaces and the shared raycasting module unchanged.
+General raycaster investigation (D026c.2) is independent.
+
+Each worker maps a contiguous range into private buffers. Merge these in
+ray order and adjust offsets by the preceding segment counts. Release the
+raycast batch before allocating the final merged arrays. The one-worker
+path transfers buffer ownership directly. Nested operations run serially.
+
+### Performance and replay
+
+Five alternating pairs of fresh processes timed one forward
+`alea_random_ray_coupled` call each on the local D026c camera. Both builds
+used GCC with `-O3`, eight workers, seed 9001 and 1,048,576 chords. Times
+include track preparation and transport. Camera construction, aperture
+integration and reference calculations were outside the timer.
+
+| Measurement | D026c | D026c.1 |
+|---|---:|---:|
+| Median elapsed time | 4.384 s | 2.269 s |
+| Observed range | 4.195–4.619 s | 2.170–2.397 s |
+| Median peak process RSS | 274 MiB | 210 MiB |
+| Ordered transport segments | 2,273,450 | 2,273,450 |
+
+The 1.93× speedup is specific to this geometry, machine and workload.
+A separate replay compared directions, offsets, region indices, lengths
+and ray weights against the original implementation with 1, 3 and 8
+workers. All six camera cases matched byte for byte, including uneven
+ranges. Flux, sampled volumes and multiplication also matched in the two
+large cases. The [regression test](../tests/integration/test_random_ray.c)
+retains the original sampling and diameter-clipping path as a reference.
+
+When the launch sphere coincides with a cell boundary, a per-ray limit can
+change endpoint rounding. Among successful isolated sphere checks with
+radii 1, 7 and 100 cm the largest observed change from diameter clipping
+was 2.12e-12 cm. Results agreed exactly across worker counts. A larger
+grazing-ray test exposed a pre-existing coverage failure in both paths.
+To reproduce, use a single sphere centered at (1, 2, 3) cm, radius 1 cm,
+seed 1234 and 131,071 chords. Ray 92070 (zero-based) traverses an unexpected
+exterior interval. Investigate separately in the raycasting module. Keep
+the Random Ray coverage check strict.

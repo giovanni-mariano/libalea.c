@@ -42,6 +42,25 @@ static const double cam_x_edges[] = {CAM_INNER,4.75,CAM_JOINT,5.375,5.75,6.125,C
 static const double cam_y_edges[] = {0,.42,CAM_Y};
 static const double cam_z_edges[] = {-CAM_Z,-.85,-.45,0,.45,.85,CAM_Z};
 
+/* Local camera boxes on the original six x layers. Positive edge lists
+ * include the endpoints. Reflect about y=0 and z=0. */
+static const double cam_core_y[] = {0, CAM_BORE, .33, .37, .42};
+static const double cam_side_y[] = {.42, .54, .66, .76};
+static const double cam_core_z[] = {0,.07,.12,.16,.20,.24,.29,.35,.55,.61,.66,
+                                    .70,.74,.77,.82,.91,1.04,CAM_Z};
+static const double cam_side_z[] = {0,.16,.45,.74,.85,1.04,CAM_Z};
+static inline size_t cam_local_nz(int side) {
+    return (side ? sizeof cam_side_z : sizeof cam_core_z)/sizeof(double) - 1;
+}
+static inline unsigned cam_local_nx(int layer, int side) {
+    return side || layer < 2 ? 2 : 3;
+}
+/* Zero means the whole strip lies outside the accepted cone or in a bore. */
+static inline size_t cam_local_ny(int layer, int side) {
+    if (!side) return layer < 5 ? 4 : 0;
+    return layer < 2 ? 3 : layer == 2 ? 2 : layer == 3 ? 1 : 0;
+}
+
 /* Compare pointwise and cell-averaged incident neutron flux with paired
  * collision samples. Rows cover all solids, panel only, collimator only.
  * refine subdivides each original x, |y| and z interval. At factor 2 the
@@ -51,4 +70,5 @@ typedef struct {
     cam_reference_t point[CAM_PARTS], projected[CAM_PARTS], delta[CAM_PARTS];
 } cam_projection_t;
 int cam_projection(size_t histories, uint64_t seed, unsigned refine, cam_projection_t* result);
+int cam_local_projection(size_t histories, uint64_t seed, cam_projection_t* result);
 #endif

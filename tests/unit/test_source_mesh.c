@@ -27,20 +27,34 @@ static alea_error_t collect(void* context, size_t region, double length) {
     return ALEA_OK;
 }
 
+static void check_pieces(const split_result_t* result, const piece_t* expected, size_t count,
+                         double length) {
+    ASSERT_EQ(result->count, count);
+    long double sum = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const piece_t piece = result->pieces[i];
+        ASSERT_EQ(piece.region, expected[i].region);
+        ASSERT(isfinite(piece.length) && piece.length > 0);
+        ASSERT_NEAR(piece.length, expected[i].length, 32 * DBL_EPSILON * expected[i].length);
+        sum += piece.length;
+    }
+    ASSERT_NEAR(sum, length, 32 * DBL_EPSILON * length);
+}
+
 static void check_split(const alea_mg_source_mesh_t* mesh, size_t first,
                         const double origin[3], const double direction[3],
                         double start, double end, const piece_t* expected, size_t count) {
     split_result_t result = {0};
     ASSERT_EQ(alea_mg_split(mesh, first, origin, direction, start, end, collect, &result), ALEA_OK);
-    ASSERT_EQ(result.count, count);
-    long double sum = 0;
-    for (size_t i = 0; i < count; ++i) {
-        ASSERT_EQ(result.pieces[i].region, expected[i].region);
-        ASSERT(isfinite(result.pieces[i].length) && result.pieces[i].length > 0);
-        ASSERT_NEAR(result.pieces[i].length, expected[i].length, 32 * DBL_EPSILON * expected[i].length);
-        sum += result.pieces[i].length;
-    }
-    ASSERT_NEAR(sum, end - start, 32 * DBL_EPSILON * (end - start));
+    check_pieces(&result, expected, count, end - start);
+}
+
+static void check_box_split(const alea_mg_refinement_box_t* box, size_t first,
+                            const double origin[3], const double direction[3],
+                            double start, double end, const piece_t* expected, size_t count) {
+    split_result_t result = {0};
+    ASSERT_EQ(alea_mg_split_box(box, first, origin, direction, start, end, collect, &result), ALEA_OK);
+    check_pieces(&result, expected, count, end - start);
 }
 
 TEST(source_mesh_empty) {
@@ -204,6 +218,91 @@ TEST(source_mesh_reports_region_overflow) {
     const double direction[] = {1, 0, 0};
     split_result_t result = {0};
     ASSERT_EQ(alea_mg_split(&mesh, SIZE_MAX, origin, direction, 0, 2, collect, &result), ALEA_ERR_OVERFLOW);
+    ASSERT_EQ(result.count, 0);
+}
+
+TEST(refinement_box_orders_forward_reverse_and_residual_visits) {
+    const double z = sqrt(0.5);
+    const alea_mg_refinement_box_t box = {
+        .lo = {0,0,0}, .hi = {2,2,4*z}, .cut_count = {1,1,1},
+        .cuts = {(double[]){.5}, (double[]){1}, (double[]){3*z}}, .remainder = 1
+    };
+    const double origin[] = {-1,3,-2*z}, direction[] = {.5,-.5,z};
+    const double reversed[] = {3,-1,6*z}, backward[] = {-.5,.5,-z};
+    const piece_t forward[] = {{18,2}, {12,1}, {16,1}, {14,1}, {15,1}, {18,2}};
+    const piece_t reverse[] = {{18,2}, {15,1}, {14,1}, {16,1}, {12,1}, {18,2}};
+    check_box_split(&box, 10, origin, direction, 0, 8, forward, 6);
+    check_box_split(&box, 10, reversed, backward, 0, 8, reverse, 6);
+
+    split_result_t result = {.fail_on_call = 2};
+    ASSERT_EQ(alea_mg_split_box(&box, 10, origin, direction, 0, 8, collect, &result),
+              ALEA_ERR_INTERRUPTED);
+    ASSERT_EQ(result.count, 2);
+    ASSERT_EQ(result.pieces[0].region, 18);
+    ASSERT_EQ(result.pieces[1].region, 12);
+}
+
+TEST(refinement_box_parallel_faces_and_internal_planes) {
+    const alea_mg_refinement_box_t box = {
+        .hi = {2,2,2}, .cut_count = {1,1,1},
+        .cuts = {(double[]){1}, (double[]){1}, (double[]){1}}, .remainder = 1
+    };
+    const double direction[] = {1,0,0};
+    const double lower[] = {-1,0,1}, upper[] = {-1,2,1};
+    const piece_t on_lower[] = {{8,1}, {1,1}, {5,1}, {8,1}};
+    const piece_t on_upper[] = {{8,4}};
+    check_box_split(&box, 0, lower, direction, 0, 4, on_lower, 4);
+    check_box_split(&box, 0, upper, direction, 0, 4, on_upper, 1);
+}
+
+TEST(refinement_box_crosses_corner_and_ignores_tangency) {
+    const double z = sqrt(0.5);
+    const alea_mg_refinement_box_t box = {
+        .lo = {0,0,-2}, .hi = {2,2,2}, .cut_count = {1,1,1},
+        .cuts = {(double[]){1}, (double[]){1}, (double[]){0}}, .remainder = 1
+    };
+    const double origin[] = {0,0,-2*z}, direction[] = {.5,.5,z};
+    const piece_t diagonal[] = {{0,2}, {7,2}};
+    check_box_split(&box, 0, origin, direction, 0, 4, diagonal, 2);
+    const double tangent_origin[] = {-1,1,0}, tangent[] = {z,-z,0};
+    const piece_t outside[] = {{8,4}};
+    check_box_split(&box, 0, tangent_origin, tangent, 0, 4, outside, 1);
+}
+
+TEST(refinement_box_retains_adjacent_cuts_at_large_start) {
+    const double cuts[] = {1,nextafter(1.0, 2.0)};
+    const alea_mg_refinement_box_t box = {
+        .lo = {0,-1,-1}, .hi = {2,1,1}, .cut_count = {2}, .cuts = {cuts}, .remainder = 1
+    };
+    const double origin[] = {-0x1p75,0,0}, direction[] = {1,0,0};
+    const double start = 0x1p75, end = nextafter(start, INFINITY);
+    const piece_t expected[] = {{0,1}, {1,cuts[1] - cuts[0]}, {2,2 - cuts[1]}, {3,end - start - 2}};
+    check_box_split(&box, 0, origin, direction, start, end, expected, 4);
+}
+
+TEST(refinement_box_without_remainder_tolerates_only_endpoint_roundoff) {
+    const alea_mg_refinement_box_t box = {
+        .lo = {1,0,0}, .hi = {3,2,2}, .cut_count = {1}, .cuts = {(double[]){2}}
+    };
+    const double origin[] = {0,1,1}, direction[] = {1,0,0};
+    const double start = nextafter(1.0, 0.0), end = nextafter(3.0, INFINITY);
+    const piece_t expected[] = {{6,2-start}, {7,end-2}};
+    check_box_split(&box, 6, origin, direction, start, end, expected, 2);
+
+    split_result_t result = {0};
+    ASSERT_EQ(alea_mg_split_box(&box, 6, origin, direction, 0.99, 3, collect, &result),
+              ALEA_ERR_INVALID_STATE);
+    ASSERT_EQ(alea_mg_split_box(&box, 6, origin, direction, 1, 3.01, collect, &result),
+              ALEA_ERR_INVALID_STATE);
+    const double upper[] = {1,2,1};
+    ASSERT_EQ(alea_mg_split_box(&box, 6, upper, direction, 0, 1, collect, &result),
+              ALEA_ERR_INVALID_STATE);
+    ASSERT_EQ(alea_mg_split_box(&box, SIZE_MAX, origin, direction, 1, 3, collect, &result),
+              ALEA_ERR_OVERFLOW);
+    alea_mg_refinement_box_t long_box = box;
+    long_box.hi[0] = 0x1p60;
+    ASSERT_EQ(alea_mg_split_box(&long_box, 6, origin, direction, 0, 0x1p60, collect, &result),
+              ALEA_ERR_INVALID_STATE);
     ASSERT_EQ(result.count, 0);
 }
 
