@@ -921,6 +921,9 @@ else
 endif
 
 # Unit tests
+$(BIN_DIR)/tests/unit/test_characteristic$(EXEEXT) \
+$(BIN_DIR)/tests/integration/test_characteristic_tracks$(EXEEXT): $(TRANSPORT_DIR)/characteristic.h
+
 $(BIN_DIR)/tests/unit/%$(EXEEXT): $(UNIT_TEST_DIR)/%.c $(LIB_CORE) $(LIB_MCNP) $(LIB_OPENMC) $(LIB_ALEA_XML) $(LIB_SERPENT) $(LIB_TRANSPORT) $(LIB_NUCDATA) | $(BIN_DIR)/tests/unit
 	@echo "LD  $@"
 	@$(CC) $(TEST_CFLAGS) $(TEST_INCLUDES) $< $(TEST_LIBS) $(LDFLAGS) -o $@

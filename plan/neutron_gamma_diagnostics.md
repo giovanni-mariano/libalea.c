@@ -1,0 +1,178 @@
+# Neutron and gamma diagnostics with Random Ray in libalea
+
+See the [decision record](neutron_gamma_decisions.md) for the reasoning behind
+the plan, earlier alternatives and open questions.
+
+## Objective
+
+Predict what each diagnostic channel measures, where its signal originates,
+and which transport paths contribute to it. Target installed tokamak diagnostics,
+with ITER E-lite as a candidate full-machine benchmark. Keep the geometry and
+plasma source interfaces general enough for future stellarator applications.
+
+Use detector response accuracy, spatial resolution, spectral fidelity and
+signal-to-background ratio to guide refinement. The scope covers synthetic
+diagnostics, plasma emissivity reconstruction, channel cross-talk and detector
+positioning studies. Nuclear heating is outside this scope.
+
+## Response matrix
+
+For detector channel $d$, measured energy bin $k$, plasma region $j$ and
+emitted energy group $g$, compute
+
+$$
+R_{d,k} = \sum_{j,g} A_{d,k,j,g} S_{j,g}.
+$$
+
+Each column of $A$ represents a normalized source basis. For a uniform,
+isotropic basis in region $j$, $S_{j,g}$ is the total emission rate in
+particles/s integrated over that region and group. The coefficient is the
+expected count per emitted particle. For group-integrated emission and the
+corresponding group importance,
+
+$$
+A_{d,k,j,g} = \frac{1}{4\pi V_j}
+\int_{V_j}\int_{4\pi}\psi^\dagger_{d,k,g}(\mathbf r,\Omega)
+\,d\Omega\,dV.
+$$
+
+Convert emissivity densities to total rates once. Record the within-group
+spectrum and angular distribution assumed for each basis. Use separate source
+bases for primary neutrons and primary photons.
+
+One adjoint solution per independent channel and measurement bin yields a row
+of the matrix. Reuse it across plasma profiles with fixed geometry, transport
+data, source bases and detector model. The product $A_{d,k,j,g}S_{j,g}$
+attributes the measured rate to the emitting plasma region and group.
+
+## Transport design
+
+1. Reuse ALEA's [hierarchical batch ray API](../include/alea_raycast.h) and
+   [characteristic tracks example](../examples/c/characteristic_tracks.c).
+   Preserve ordered segments, boundary conditions and repeated-cell occurrence
+   identities. Keep material cells, scattering source regions and plasma or
+   diagnostic meshes independent. Split tracks at region boundaries as needed.
+2. Share a multigroup characteristic integrator between forward and adjoint
+   Random Ray sweeps. For constant directional source $Q$ over length $L$,
+   integrate both outgoing flux and track integral. Use stable small-optical-depth
+   expressions. In vacuum the outgoing flux is $\psi_{in}+QL$ and the track
+   integral is $\psi_{in}L+QL^2/2$.
+3. Use the forward plasma source to compute one radiation field per scenario.
+   Launch the adjoint solution from each detector response. Apply the weighted
+   discrete transpose of the forward production and projection operators.
+   Account for group, angular and volume conventions. Start with isotropic
+   scattering using [multigroup materials](../include/alea_multigroup.h), then
+   extend to anisotropic moments and coupled species.
+4. Compare boundary-launched random characteristics with internally launched
+   rays. Incoming vacuum boundary values are known. Long plasma voids preserve
+   initialization errors on internal rays. Test convergence with inactive
+   length, coverage and ray density.
+
+### Detector response and ray sampling
+
+Begin with a finite planar aperture, angular acceptance and energy-dependent
+efficiency. For an incident surface response include the projected current
+factor $|\Omega\cdot n|$ once in the integration measure. Assign the collimator
+to either the global geometry or the local response model. Include species,
+energy redistribution and measurement thresholds when modeling real channels.
+
+Use a dedicated detector quadrature for the direct signal. Evaluate three
+ray populations for the iterative solution.
+
+| Population | Purpose |
+| --- | --- |
+| Plasma-oriented | Resolve primary emission and its propagation |
+| Detector-oriented | Resolve narrow acceptance and streaming paths |
+| Global | Cover diffuse scattering and indirect paths |
+
+Derive weights from the target measure and actual sampling density, including
+the full mixture density when combining populations. Check coverage of small
+regions and retain support for background paths. Evaluate sampling choices at
+equal computational cost using detector response errors.
+
+## Diagnostic outputs
+
+### Direct, scattered and secondary signals
+
+Store separate response matrices for mutually exclusive contributions. Classify
+transport up to the detector response surface.
+
+- **Direct** covers primary particles reaching the detector without collision.
+- **Scattered** covers same-species primary transport with one or more
+  scattering events.
+- **Secondary** covers neutron-induced prompt photons, including their
+  subsequent scattering. Assign these paths to the secondary component once.
+
+Compute direct attenuation on CSG tracks. Use the uncollided field to form
+the first-collision source for the collided solve. Verify that summing the
+components reproduces the total response. Compare nominal field of view with
+off-axis sensitivity and cross-talk between channels.
+
+For prompt neutron-to-photon coupling with negligible photonuclear feedback,
+solve neutrons first in forward mode and use their photon production as a
+source. In adjoint mode solve photons first and apply the transposed production
+operator to generate neutron importance. Record the production yields, spectra
+and angular assumptions used.
+
+### Contribution maps
+
+For a selected channel and measured energy bin, evaluate the contributon flux
+
+$$
+C_d(\mathbf r) = \sum_g \int_{4\pi}
+\psi_g(\mathbf r,\Omega)\psi^\dagger_{d,g}(\mathbf r,\Omega)\,d\Omega.
+$$
+
+After source convergence, replay each characteristic in reverse for the
+adjoint sweep. Pair both fields at the same position and physical direction.
+Integrate their product along each segment using reconstructed angular fluxes.
+This allows storage of source moments between sweeps. Validate the map against
+the change in detector rate caused by a small local absorption perturbation.
+
+Use the maps to investigate port streaming, collimator bypass, cassette
+scattering and sensitivity to nearby structures. Also score two local quantities
+with inner products over energy and direction.
+
+- $\langle\psi_d^\dagger,K_s\psi\rangle$ measures importance-weighted scattering
+  events. Multiple events can contribute along one detected path.
+- $\langle\psi_{\gamma,d}^\dagger,P_{n\gamma}\psi_n\rangle$ attributes secondary
+  gamma response to photon production locations.
+
+## Proposed Python workflow
+
+The following pseudocode illustrates the intended interface.
+
+~~~python
+model = alea.load_mcnp("E-lite.i")
+plasma = PlasmaSource(mesh=plasma_mesh, spectrum=dt_spectrum)
+camera = NeutronCamera(apertures=channel_apertures, response=detector_response)
+solver = RandomRaySolver(model, materials=mgxs)
+
+forward = solver.forward(plasma)
+adjoint = solver.adjoint(camera)
+G = solver.green_matrix(adjoint, plasma.mesh)
+contribution = solver.contributon(forward, adjoint)
+signal = G @ plasma.emission_rates
+~~~
+
+Export response components, statistical uncertainties, species, group edges,
+region volumes, source normalization, detector bins, sampling settings, seeds
+and code and nuclear data versions. Preserve the information needed to estimate
+uncertainty in folded signals from correlated matrix entries.
+
+## Implementation and validation sequence
+
+| Phase | Deliverable | Acceptance check |
+| --- | --- | --- |
+| 1 | Shared segment kernel and forward Random Ray | Analytical vacuum and absorber cases, isotropic scattering balance and refinement |
+| 2 | Multigroup adjoint Random Ray | Weighted transpose test with asymmetric transfer and forward–adjoint reciprocity |
+| 3 | Finite detector and direct Green matrix | Solid angle, slab attenuation, collimator edge and refined quadrature |
+| 4 | Scattered response and paired contribution sweeps | Component closure, folded response against forward runs and absorption perturbation |
+| 5 | Anisotropic scattering and prompt neutron–gamma coupling | Independent multigroup comparison and secondary production balance |
+| 6 | Simplified tokamak camera, then ITER E-lite if available | Compare channel spectra, direct signal, background and cross-talk with forward continuous-energy Monte Carlo |
+
+Track response convergence, missed regions, independent replicate variability,
+wall time and peak memory. Use absolute errors for near-zero coefficients.
+Separate multigroup modeling error from transport discretization error by
+first comparing solutions with identical multigroup data. Set tolerances per
+diagnostic and benchmark before evaluating full-machine performance.
