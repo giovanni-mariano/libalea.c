@@ -212,9 +212,9 @@ Use common group data to isolate transport error. Then proceed in this order.
    identities stable through forward, adjoint and aperture sweeps.
 2. D025 estimates uncertainty across independent chord sets, including
    correlations between Green coefficients used in the same folded rate.
-3. D026 will compare a simplified tokamak camera against independent particle
-   transport. The spherical reference needs a geometry extension or a separate
-   comparator for this step.
+3. D026 compares a [two-channel toroidal source benchmark](../tests/integration/test_tokamak_camera.c)
+   against independent Monte Carlo integration of direct and single-collision
+   responses. A continuous-energy, multiple-scattering comparison remains open.
 4. D027 will reuse forward fields and tracks for multiple detector channels
    and measured energy bins.
 

@@ -935,6 +935,10 @@ MG_REFERENCE_TESTS = $(BIN_DIR)/tests/unit/test_mg_sphere$(EXEEXT) \
                      $(BIN_DIR)/tests/integration/test_mg_reference$(EXEEXT)
 $(MG_REFERENCE_TESTS): $(TEST_DIR)/reference/mg_sphere.c $(TEST_DIR)/reference/mg_sphere.h
 
+CAMERA_REFERENCE_TESTS = $(BIN_DIR)/tests/unit/test_camera_reference$(EXEEXT) \
+                         $(BIN_DIR)/tests/integration/test_tokamak_camera$(EXEEXT)
+$(CAMERA_REFERENCE_TESTS): $(TEST_DIR)/reference/tokamak_camera.c $(TEST_DIR)/reference/tokamak_camera.h
+
 $(BIN_DIR)/tests/unit/test_characteristic_product$(EXEEXT): $(TRANSPORT_DIR)/characteristic_product.h
 
 $(BIN_DIR)/tests/unit/test_aperture_quadrature$(EXEEXT): $(TRANSPORT_DIR)/aperture_quadrature.h

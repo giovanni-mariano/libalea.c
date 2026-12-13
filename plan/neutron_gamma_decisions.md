@@ -615,3 +615,73 @@ half radius and the folded result is 4.54630567 ± 0.00229462 counts/s.
 These errors describe variation between chord sets only. The D023 radial
 reference for uniform emission is 0.950424 counts/s. The mesh bias exceeds
 the measured sampling error, so a separate refinement study remains necessary.
+
+## D026 Compare two views of a toroidal source against collision integrals
+
+2026-12-13 · First simplified camera benchmark in phase 6
+
+The [camera test](../tests/integration/test_tokamak_camera.c) places a
+uniform, isotropic fast-neutron source in the upper half of a solid torus
+with major radius 3 cm and minor radius 1 cm. Normalize to one neutron/s.
+A local vessel panel and collimator contain two parallel circular ports.
+The detector disks look along negative x at z = ±0.45 cm. The lower view
+measures response to the upper source, including line-of-sight overlap.
+The lower/upper direct ratio measures this geometric cross-talk. It does
+not measure electronic cross-talk. The two plasma Green coefficients also
+check reflection symmetry when both the source and detector are exchanged.
+
+Use the [synthetic dimensions and coefficients](../tests/reference/tokamak_camera.h)
+for both methods. In either solid a fast neutron can produce isotropic
+lower-energy neutrons and prompt photons. Both secondary groups undergo
+pure absorption. Thus a detected particle has zero or one collision.
+The neutron detector's direct and collided terms separate the two neutron
+groups. The photon detector has zero direct response. Each channel also
+checks nonzero contributions in both the panel and the collimator.
+
+The [independent Monte Carlo reference](../tests/reference/tokamak_camera.c)
+samples source points with the toroidal volume Jacobian and samples points
+uniformly on the disk. Direct counts use the projected disk area, inverse
+square distance and transmission. For each secondary group, sample the
+accepted direction and a collision position on that ray. Integrate the
+incoming attenuated point-source flux times the production coefficient and
+outgoing transmission. Analytic box and bore intersections determine both
+optical depths. This method uses no libalea ray tracing or source projection.
+
+For Random Ray, split the two solids into six layers along x, two strips
+in absolute y and six height bands. The two plasma regions and background
+void bring the total to 75 regions. Extend the explicit exterior vacuum to
+8 cm while clipping chords at 7 cm. A coincident outer surface had left a
+grazing launch outside the modeled geometry in the larger run. The added
+vacuum keeps the launch points inside the geometry without moving the
+transport boundary.
+
+Run `make bin/tests/integration/test_tokamak_camera` and then
+`bin/tests/integration/test_tokamak_camera` for the regression case.
+Set `ALEA_CAMERA_EXTENDED=1` for five sets of 262,144 chords starting at
+seed 9001. Both modes use one million independent reference histories
+with seed 911. The regression allows four combined standard errors plus
+3% of the reference for direct rates or 15% for secondary rates. These
+are screening thresholds for this fixture. They do not establish an
+accuracy requirement for an installed camera.
+
+Extended results in counts per million emitted neutrons follow. The ±
+values are one sampling standard error. Random Ray direct integration uses
+fixed aperture quadrature and has no chord sampling variation.
+
+| Channel | Component | Random Ray | Independent MC | Difference |
+| --- | --- | ---: | ---: | ---: |
+| Upper | Direct fast neutron | 32.1274 | 32.3186 ± 0.0738 | −0.59% |
+| Upper | Slow neutron | 0.5526 ± 0.0303 | 0.5920 ± 0.0020 | −6.65% |
+| Upper | Secondary photon | 1.1206 ± 0.0588 | 1.1975 ± 0.0040 | −6.42% |
+| Lower | Direct fast neutron | 13.9221 | 13.8865 ± 0.0314 | +0.26% |
+| Lower | Slow neutron | 0.4681 ± 0.0115 | 0.5113 ± 0.0016 | −8.45% |
+| Lower | Secondary photon | 0.9483 ± 0.0232 | 1.0357 ± 0.0031 | −8.44% |
+
+Direct lower/upper ratios were 0.433342 and 0.429677 respectively. The
+secondary rates were systematically lower in this run. For the lower view
+the gap is about 3.7 combined sampling errors. Resolve the discrepancy with
+separate source-mesh, aperture and chord refinement studies before using
+these backgrounds quantitatively. The routine four-set, 32,768-chord test
+is for regression only. It has enough noise to reverse the ordering of the
+secondary signals. This comparison does not cover multiple collisions,
+continuous-energy data or full-machine geometry.
