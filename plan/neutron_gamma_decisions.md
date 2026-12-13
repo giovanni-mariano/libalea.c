@@ -1088,3 +1088,253 @@ Each tally still traces its own aperture quadrature. Sharing these aperture
 paths between energy bins is a separate optimization. The C interface
 returns arrays in memory. The Python workflow and persistent matrix format
 remain future work.
+
+## D028 Save Green rows for new plasma profiles
+
+2026-12-13 · Coupled Random Ray matrix persistence
+
+Use the [Green matrix API](../include/alea_diagnostics.h) to separate
+transport from profile evaluation. Only the emission density may change.
+Check the model identity, group and region order, scoring volumes and
+detector responses before reusing a file. Changes to transport or detector
+settings require new rows. Source-dependent contribution maps still require
+a combined solve.
+
+For each independent chord set, run D027 in adjoint mode with all tallies.
+Check the return code and convergence of every adjoint before saving.
+Keep one copy of the deterministic direct response and all scattered rows.
+The seeds are consecutive starting at `first_seed`, modulo 2⁶⁴. Use identical
+aperture quadrature, materials, geometry and sampling options throughout.
+The file cannot establish convergence or independence from the arrays alone.
+
+### File layout
+
+All numeric fields are little endian. Arrays are contiguous in C order with
+the last index varying fastest. Let G = N + P, with neutron groups first.
+
+| Contents in file order | Encoding | Meaning |
+|---|---|---|
+| ALEAGRN1 | 8 ASCII bytes | Format and version |
+| T, R, N, P, S, first_seed, L | Seven unsigned 64-bit integers | Tallies, regions, neutron groups, photon groups, samples, initial seed, metadata bytes |
+| Metadata | L bytes without a terminating NUL | Caller-supplied provenance |
+| Volumes | binary64 [T,R] | Physical scoring volumes in cm³, zero for excluded sources |
+| Direct | binary64 [T,R,G] | Direct counts per emitted particle |
+| Scattered | binary64 [S,T,R,G] | Collided counts per emitted particle by chord set |
+| Checksum | Unsigned 64-bit integer | FNV-1a 64 of all preceding bytes |
+
+Use UTF-8 JSON for metadata. Include the geometry and region mapping,
+material and nuclear data versions, group edges and energy units for each
+species, source normalization, ordered detector bins and response functions,
+quadrature, ray settings and code version. The C library treats the text as
+opaque. The camera fixture uses synthetic groups without physical energy
+boundaries. The checksum detects accidental damage and provides no
+authentication.
+
+The writer closes a temporary file in the destination directory before
+atomically replacing the destination. Storage in bytes is
+`72 + L + 8*T*R*(1 + G*(1 + S))`. The reader checks the file size before
+allocating the payload and defaults to a 2 GiB limit.
+
+### Folding and uncertainty
+
+For each profile and tally, sum density × volume × (direct + scattered)
+over regions and groups separately for each chord set. The mean is in
+counts/s for a density in particles/(cm³ s). Estimate the standard error
+as the sample standard deviation of these rates divided by √S. This
+retains correlations between columns. With one sample the error is
+unavailable (NaN). The error covers sampling only. To estimate uncertainty
+on differences or ratios between detector rates, form the derived quantity
+within each set first.
+
+After reading a matrix, check its metadata and dimensions before building
+the density array. Pass a contiguous array in profile, region, group
+order. A region with zero scoring volume for any tally requires zero
+emission in all profiles. Allocate one result per profile and tally.
+
+```c
+alea_green_matrix_t *matrix = NULL;
+alea_error_t status = alea_green_matrix_read(path, 0, &matrix);
+if (status != ALEA_OK) return status;
+/* Here the caller has matched the file to the input and output buffers. */
+status = alea_green_matrix_fold(matrix, density, profile_count, rates);
+alea_green_matrix_destroy(matrix);
+if (status != ALEA_OK) return status;
+```
+
+The [camera test](../tests/integration/test_tokamak_camera.c) writes
+four responses before specifying the source. It destroys the model and
+folds two profiles from disk against the same chord sets as the forward
+reference. For two sets the reference standard error is half the absolute
+difference of the forward rates. This checks consistency of storage and
+folding. Two sets are insufficient for a precision study.
+
+Run the example from the repository root with a new output filename.
+The [standalone reader](../tests/reference/fold_camera.py) checks this
+fixture and uses integrated fast neutron emission in the two half-tori.
+
+```sh
+make bin/tests/integration/test_tokamak_camera
+ALEA_CAMERA_GREEN_PATH=camera.grn bin/tests/integration/test_tokamak_camera camera_reuse_adjoint_rows
+python3 tests/reference/fold_camera.py camera.grn --upper 1
+python3 tests/reference/fold_camera.py camera.grn --upper 0.25 --emission 1
+```
+
+In the D028 check, a separate C process folded 101 profiles with upper
+fractions from 0 to 1 in steps of 0.01 and total emission of 10¹⁴ fast
+neutrons/s. Across all four responses the maximum absolute difference
+between C and Python divided by the corresponding mean rate was
+3.42 × 10⁻¹⁶ for rates and 1.93 × 10⁻¹⁶ for standard errors.
+Both calculations used the same saved coefficients.
+
+## D029 Score the vector contributon current
+
+2026-12-13 · Directional product during paired replay
+
+Use [alea_detector_response_currents](../include/alea_diagnostics.h) for a
+combined forward and adjoint solve. The volume integral returned for a
+detector, region and group is
+
+$$
+\mathbf{J}_{d,r,g}=\int_{V_r} dV\int_{4\pi} d\Omega\,
+\Omega\,\psi_g(\mathbf x,\Omega)\psi^\dagger_{d,g}(\mathbf x,\Omega).
+$$
+
+The three Cartesian components have units of counts cm/s. Divide by the
+physical volume to obtain a region average in counts/(cm² s). Green row
+volumes may deliberately be zero for passive regions. Such regions still
+carry response and require their actual volumes for this normalization.
+
+Use the same [segment product](../src/transport/paired_sweep.c) as D016
+and multiply by the physical forward unit vector. The direction is the
+negative of the launch direction for [aperture rays](../src/transport/diagnostics.c).
+This retains directional correlation along the ray even for isotropic
+scattering. Independently averaging the two fluxes would lose that
+correlation. Storage for the optional vector is three doubles per tally,
+region and group. The D028 file remains source independent and cannot
+reconstruct a current for a new profile.
+
+## D030 Score oriented crossings of internal region interfaces
+
+2026-12-13 · Optional surface tallies
+
+Use one row of labels per requested surface in transport region order.
+Assign −1 to the upstream side, +1 to the downstream side and 0 to
+regions excluded from the tally. A surface is the union of interfaces
+between opposite labels. This also works for two subregions of one CSG
+cell. Align the transport mesh with a desired plane before solving.
+A plane that cuts through the interior of a region cannot be selected
+by a label. Track endpoints at the aperture and outer sphere do not
+count as internal crossings.
+
+For example, consider one detector, four regions in upstream to
+downstream order, two neutron groups and one photon group. This call
+scores the interface between the two upstream and two downstream
+regions without allocating either volume map.
+
+```c
+const signed char sides[] = {-1, -1, 1, 1};
+alea_contributon_crossing_t crossings[3];
+alea_contributon_tallies_t tallies = {
+    .surface_count = 1, .sides = sides, .crossings = crossings
+};
+double direct[12], scattered[12];
+alea_detector_result_t results[1];
+alea_error_t status = alea_detector_response_currents(
+    sys, model, &detector, 1, source, &options, direct, scattered,
+    NULL, results, NULL, &tallies);
+```
+
+Check `status == ALEA_OK` and both `results[0].forward.converged` and
+`results[0].adjoint.converged` before using any score.
+
+For each physical crossing, multiply the forward and adjoint angular
+fluxes at that point. On a global chord use its projected area and focus
+multiplier. On the final flight the aperture importance already contains
+the detector response and quadrature weight. The projected measure already
+accounts for the angular cosine. Applying another cosine or multiplying by
+a segment length would bias the crossing score.
+
+Store −1 to +1 and +1 to −1 in separate bins, each in counts/s. These
+labels describe travel direction. Signed approximations to the fields
+retain their sign. Sum the difference over neutron and photon groups.
+For a converged solve with a positive rate, the following gives a net
+percentage for surface s and detector d.
+
+```c
+double net = 0;
+for (size_t g = 0; g < groups; ++g) {
+    alea_contributon_crossing_t c =
+        crossings[(d * surface_count + s) * groups + g];
+    net += c.positive - c.negative;
+}
+double percent = 100.0 * (net / results[d].rate);
+```
+
+A complete cut with all external emission upstream and the detector
+downstream should recover the rate for a consistent coupled solve. Include
+all energy groups and particle species, even if the detector measures
+only photons. A patch measures net flow, which can be negative. Gross
+crossings can exceed the response if paths recross a surface. Neither
+quantity is a count of distinct histories. Only add percentages for a
+disjoint partition of the same cut. For sampling studies, preserve the
+pairing between numerator and denominator for each independent ray set.
+
+## D031 Check surface balance on the toroidal camera
+
+2026-12-13 · Internal consistency of coupled transport
+
+The [camera regression](../tests/integration/test_tokamak_camera.c) splits
+the exterior vacuum at the seven x boundaries of the material layers.
+The torus sits upstream of every plane. An upper aperture records fast
+neutrons, slow neutrons and photons in separate detector bins. Each cut
+must reproduce each rate to a relative tolerance of 1e-10. The closed
+plasma boundary and the first plane carry the entire signal in the fast
+neutron group. At the last plane the signal is in the detected group.
+The x = 5 cm plane also has two disjoint masks for vacuum and metal.
+Vacuum includes the bores and the space outside the block.
+
+For direct fast neutrons in the final vacuum slab, the x component of
+the integrated current equals the rate times the distance from the last
+plane to the aperture. This checks vector magnitude and direction against
+geometry. For nonnegative fields the vector norm cannot exceed the scalar
+segment integral. These checks test the discrete transport balance.
+They do not measure bias from discretization or synthetic group data.
+
+## D032 Visualize the upper photon channel
+
+2026-12-13 · [Camera current plot](tokamak_camera_currents.png)
+
+Use 16 focused sets with seeds 9401 through 9416, 65,536 chords each,
+and the D031 coarse mesh. For each set, normalize by that set's photon
+rate before averaging. At x = 5 cm the following two partitions describe
+the same net response.
+
+| Partition | Mean fraction | Standard error in percentage points |
+|---|---:|---:|
+| Vacuum | 20.874% | 0.205 |
+| Metal | 79.126% | 0.205 |
+| Neutrons | 35.841% | 0.426 |
+| Photons | 64.159% | 0.426 |
+
+The neutron share at this plane represents neutrons whose downstream
+conversion contributes to the photon detector. The largest relative
+imbalance over the seven planes and 16 sets was 1.2 × 10⁻¹⁴ for this
+channel. This precision is a property of the balance check alone. The
+standard errors describe chord sampling on a fixed mesh. The physical
+fractions also depend on spatial resolution and aperture quadrature.
+
+For the projected vector plot, sum the integrated metal currents over
+both y strips and all groups, divide by the projected x–z bin area and
+normalize by the detector rate. Color shows the magnitude of the mean
+projected vector. Arrows show direction where this magnitude exceeds
+1% of its maximum. The coarse projection does not resolve trajectories
+inside a bin. Use direct crossings for the surface percentages.
+
+To reproduce the study and its independent balance checks, run the
+following commands with NumPy and Matplotlib installed.
+
+```sh
+make bin/tests/integration/test_tokamak_camera
+ALEA_CAMERA_CURRENTS=1 bin/tests/integration/test_tokamak_camera camera_contributon_balance > currents.log
+python3 tests/reference/plot_camera_currents.py currents.log plan/tokamak_camera_currents.png
+```

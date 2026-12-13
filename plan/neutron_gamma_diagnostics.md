@@ -154,6 +154,14 @@ Integrate their product along each segment using reconstructed angular fluxes.
 This allows storage of source moments between sweeps. Validate the map against
 the change in detector rate caused by a small local absorption perturbation.
 
+For response flow, also integrate the product weighted by the physical
+direction to obtain the vector contributon current. Score crossings of
+selected region interfaces directly during paired replay. Keep the two
+directions separate and sum their signed difference over all coupled
+groups before dividing by the detector rate. Check this balance against
+the aperture signal on complete surfaces that separate the source and
+detector. See [D029–D031](neutron_gamma_decisions.md#d029-score-the-vector-contributon-current).
+
 Use the maps to investigate port streaming, collimator bypass, cassette
 scattering and sensitivity to nearby structures. Also score two local quantities
 with inner products over energy and direction.
@@ -232,6 +240,16 @@ Use common group data to isolate transport error. Then proceed in this order.
    measured energy bins. Select forward, adjoint or combined mode in the
    [C detector API](../include/alea_diagnostics.h). The adjoint mode builds
    Green rows without a plasma profile.
+9. D028 [saves Green matrices](neutron_gamma_decisions.md#d028-save-green-rows-for-new-plasma-profiles)
+   with one scattered response per independent ray set. Reload them to
+   evaluate new plasma profiles and their sampling errors without transport.
+10. D029–D031 score vector currents and oriented surface crossings in a
+    combined solve. Validate neutron and photon response balance on the
+    camera and compare the portions crossing metal and vacuum.
+11. D032 [plots the upper photon response](tokamak_camera_currents.png)
+    across the camera and projects the vector current through the metal.
+    Directional distributions at selected surfaces and offline replay
+    of converged source moments remain open.
 
 The continuous-energy comparison remains necessary to quantify errors from
 the energy groups and reaction data. Full-machine geometry support and

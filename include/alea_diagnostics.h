@@ -133,6 +133,33 @@ alea_error_t alea_detector_response_many(alea_system_t* sys,
     double* scattered, double* contribution, alea_detector_result_t* results,
     double* multiplication);
 
+typedef struct { double positive, negative; } alea_contributon_crossing_t;
+
+typedef struct {
+    double* current; /* [detector][region][N+P][3], volume-integrated counts cm/s */
+    size_t surface_count;
+    const signed char* sides; /* [surface][region], -1, 0 or +1 */
+    alea_contributon_crossing_t* crossings; /* [detector][surface][N+P], counts/s */
+} alea_contributon_tallies_t;
+
+/** Combined detector solve with at least one contributon tally. If
+ * surface_count is zero, pass NULL for sides and crossings. Otherwise
+ * provide both arrays and at least one region on either side of each
+ * surface. Only internal transitions between -1 and +1 regions score.
+ * The positive bin records -1 to +1 travel, and the negative bin records
+ * +1 to -1 travel. Both retain the sign of the paired fields. Net current
+ * is positive minus negative. The vector uses physical forward direction.
+ *
+ * Scores include the global tracks and the aperture paths. The combined
+ * mode's output, aliasing and convergence conventions apply, including
+ * clearing numeric outputs on runtime failure or an iteration limit.
+ * The scalar contribution is optional. */
+alea_error_t alea_detector_response_currents(alea_system_t* sys,
+    const alea_mg_coupled_t* model, const alea_coupled_detector_t* detectors,
+    size_t detector_count, const double* source, const alea_random_ray_options_t* options,
+    double* direct, double* scattered, double* contribution, alea_detector_result_t* results,
+    double* multiplication, const alea_contributon_tallies_t* tallies);
+
 /** Sample mean and standard error of the mean across independent chord sets.
  * The error measures chord sampling only. It excludes spatial discretization,
  * group collapse, aperture quadrature and iteration bias. */
@@ -140,6 +167,42 @@ typedef struct {
     double mean;
     double standard_error;
 } alea_rr_estimate_t;
+
+/** A coupled Green matrix for independent chord sets. The neutron groups
+ * precede the photon groups. volumes[detector][region] are physical cm^3.
+ * direct[detector][region][group] is deterministic, and
+ * scattered[sample][detector][region][group] uses seed first_seed + sample
+ * modulo 2^64. Both rows are counts per emitted particle. */
+typedef struct {
+    size_t detector_count, region_count, neutron_groups, photon_groups, sample_count;
+    uint64_t first_seed;
+    const char* metadata;
+    const double *volumes, *direct, *scattered;
+} alea_green_matrix_t;
+
+/** Write an ALEAGRN1 matrix. Supply nonempty, NUL-terminated UTF-8 JSON
+ * metadata. The metadata is stored as opaque bytes without the terminator.
+ * The destination is atomically replaced after the complete file is written
+ * and closed successfully. */
+alea_error_t alea_green_matrix_write(const char* path, const alea_green_matrix_t* matrix);
+
+/** Read an ALEAGRN1 matrix. max_bytes limits the entire file, with zero
+ * selecting 2 GiB. On failure *out is NULL. Destroy a returned matrix with
+ * alea_green_matrix_destroy. */
+alea_error_t alea_green_matrix_read(const char* path, size_t max_bytes, alea_green_matrix_t** out);
+
+/** Release a read-owned matrix. A NULL argument is safe. */
+void alea_green_matrix_destroy(alea_green_matrix_t* matrix);
+
+/** Fold density[profile][region][group] in particles/(cm^3 s) to
+ * rates[profile][detector] in counts/s. Densities must be finite and
+ * nonnegative. Every tally's zero-volume regions must have zero emission
+ * in all groups. The output must be disjoint from the inputs used for
+ * folding. Metadata is ignored. A single sample has NAN standard error.
+ * Each profile is folded separately for every sample before estimating its
+ * uncertainty. Discard rates on error. */
+alea_error_t alea_green_matrix_fold(const alea_green_matrix_t* matrix, const double* density,
+    size_t profile_count, alea_rr_estimate_t* rates);
 
 /** Optional additional emissivity profiles. Supply count positive and
  * density[count][region][N+P] in particles/cm^3/s and space for count rate

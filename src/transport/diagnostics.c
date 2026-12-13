@@ -51,7 +51,7 @@ typedef struct {
     const alea_random_ray_options_t* sphere;
     size_t order;
     double* direct;
-    double* contribution;
+    alea_contributon_scores_t scores;
     alea_detector_result_t* result;
     const alea_mg_coupled_t* model;
 } detector_run_t;
@@ -73,7 +73,9 @@ static alea_error_t score_ray(const detector_run_t* run, const double* direction
     /* Aperture rays travel opposite to the incident particle. */
     const double physical[] = {-direction[0], -direction[1], -direction[2]};
     alea_rr_basis(physical, run->order, basis);
-    const bool paired = run->contribution != NULL;
+    const alea_contributon_scores_t* scores = &run->scores;
+    const bool volume_score = scores->scalar || scores->tallies.current;
+    const bool paired = volume_score || scores->tallies.surface_count;
     const bool importance_needed = run->direct || detector_moments || paired;
     for (size_t g = 0; g < p->n_groups; ++g) {
         double incident = weight * p->response[g];
@@ -106,10 +108,18 @@ static alea_error_t score_ray(const detector_run_t* run, const double* direction
             double sigma = total ? total[g] : 0;
             double source = alea_rr_directional(forward_source + index*moments,
                                                 basis, moments);
-            if (paired)
-                run->contribution[index] += alea_characteristic_product(flux, source,
+            if (volume_score) {
+                const double product = alea_characteristic_product(flux, source,
                     segments[j].adjoint_in, 0, sigma, segments[j].length);
+                const alea_error_t error = alea_score_contributon_segment(scores, index, physical, product);
+                if (error != ALEA_OK) return error;
+            }
             flux = alea_characteristic_integrate(flux, source, sigma, segments[j].length).outgoing;
+            if (scores->tallies.surface_count && j > 0) {
+                const alea_error_t error = alea_score_contributon_crossing(scores, g,
+                    r, segments[j-1].region, flux, segments[j].adjoint_in, 1, 1);
+                if (error != ALEA_OK) return error;
+            }
         }
         run->result->rate += incident * flux;
         if (!isfinite(run->result->rate)) return ALEA_ERR_OVERFLOW;
@@ -252,6 +262,7 @@ typedef struct {
     double *direct, *scattered, *contribution, *multiplication;
     alea_detector_result_t* results;
     const double* excess;
+    const alea_contributon_tallies_t* tallies;
 } detector_set_t;
 
 static alea_direct_problem_t coupled_detector_problem(const alea_mg_coupled_t* model,
@@ -270,7 +281,7 @@ static alea_error_t solve_detector_set(const alea_rr_tracks_t* tracks,
     detector_set_t* set = context;
     const bool with_forward = set->mode != ALEA_RR_ADJOINT;
     const bool with_adjoint = set->mode != ALEA_RR_FORWARD;
-    const bool paired = set->contribution != NULL;
+    const bool paired = set->contribution || set->tallies;
     const size_t field_count = (size_t)with_forward + with_adjoint + paired;
     const size_t neutrons = set->model ? set->model->neutron_groups : 0;
     const size_t groups = problem->n_groups, regions = problem->region_count;
@@ -304,14 +315,30 @@ static alea_error_t solve_detector_set(const alea_rr_tracks_t* tracks,
         const alea_direct_problem_t p = set->single ? *set->single
             : coupled_detector_problem(set->model, &set->detectors[i]);
         const size_t offset = with_adjoint ? i*count : 0;
+        alea_contributon_scores_t scores = {
+            .scalar = set->contribution ? set->contribution + offset : NULL,
+            .regions = regions, .groups = groups
+        };
+        if (set->tallies) {
+            scores.tallies = *set->tallies;
+            if (scores.tallies.current) {
+                scores.tallies.current += 3*offset;
+                memset(scores.tallies.current, 0, 3*count*sizeof(double));
+            }
+            if (scores.tallies.crossings) {
+                const size_t crossings = scores.tallies.surface_count * groups;
+                scores.tallies.crossings += i*crossings;
+                memset(scores.tallies.crossings, 0, crossings*sizeof(*scores.tallies.crossings));
+            }
+        }
         const detector_run_t run = {
             .sys = set->sys, .model = set->model, .sphere = options, .order = problem->order,
             .detector = &p, .result = &set->results[i],
             .direct = with_adjoint ? set->direct + offset : NULL,
-            .contribution = paired ? set->contribution + offset : NULL
+            .scores = scores
         };
         if (detector) memset(detector, 0, entries * sizeof(double));
-        if (paired) memset(run.contribution, 0, count * sizeof(double));
+        if (scores.scalar) memset(scores.scalar, 0, count * sizeof(double));
         error = trace_aperture(&run, forward, detector);
         if (error != ALEA_OK) goto done;
         if (with_adjoint) {
@@ -332,17 +359,18 @@ static alea_error_t solve_detector_set(const alea_rr_tracks_t* tracks,
             for (size_t j = 0; j < count; ++j) {
                 const size_t r = j / groups;
                 const double value = p.volumes[r] > 0 ? flux[j] * volumes[r] / p.volumes[r] : 0;
-                if (!isfinite(value) || (paired && !isfinite(run.contribution[j]))) {
+                if (!isfinite(value)) {
                     error = ALEA_ERR_OVERFLOW;
                     goto done;
                 }
                 set->scattered[offset+j] = value;
             }
         }
-        if (paired) {
-            error = alea_rr_pair(tracks, problem, forward, adjoint, run.contribution);
-            if (error != ALEA_OK) goto done;
-        }
+        if (set->tallies)
+            error = alea_rr_pair_scores(tracks, problem, forward, adjoint, &scores);
+        else if (scores.scalar)
+            error = alea_rr_pair(tracks, problem, forward, adjoint, scores.scalar);
+        if (error != ALEA_OK) goto done;
         ++set->completed;
     }
 done:
@@ -376,6 +404,12 @@ static alea_error_t run_detector_set(detector_set_t* set, size_t groups, size_t 
         if (set->direct) memset(set->direct, 0, bytes);
         if (set->scattered) memset(set->scattered, 0, bytes);
         if (set->contribution) memset(set->contribution, 0, bytes);
+        if (set->tallies) {
+            if (set->tallies->current) memset(set->tallies->current, 0, 3*bytes);
+            if (set->tallies->crossings)
+                memset(set->tallies->crossings, 0,
+                    set->count * set->tallies->surface_count * groups * sizeof(*set->tallies->crossings));
+        }
         for (size_t i = 0; i < set->count; ++i) set->results[i].rate = 0;
         if (set->multiplication) *set->multiplication = 0;
     }
@@ -459,12 +493,12 @@ static bool overlaps_outputs(const detector_buffer_t* outputs, size_t count,
     return false;
 }
 
-alea_error_t alea_detector_response_many(alea_system_t* sys,
+static alea_error_t detector_response_batch(alea_system_t* sys,
     const alea_mg_coupled_t* model, alea_rr_mode_t mode,
     const alea_coupled_detector_t* detectors, size_t detector_count,
     const double* source, const alea_random_ray_options_t* options, double* direct,
     double* scattered, double* contribution, alea_detector_result_t* results,
-    double* multiplication) {
+    double* multiplication, const alea_contributon_tallies_t* tallies) {
     if (!sys || !model || !detectors || !options || !results) return ALEA_ERR_NULL_ARG;
     if (!detector_count ||
         (mode != ALEA_RR_FORWARD && mode != ALEA_RR_ADJOINT && mode != ALEA_RR_COMBINED))
@@ -482,9 +516,24 @@ alea_error_t alea_detector_response_many(alea_system_t* sys,
         (green && detector_count > SIZE_MAX / sizeof(double) / values))
         return ALEA_ERR_OVERFLOW;
     const size_t bytes = green ? detector_count * values * sizeof(double) : 0;
+    size_t current_bytes = 0, crossing_bytes = 0, sides_bytes = 0;
+    if (tallies) {
+        const size_t surfaces = tallies->surface_count;
+        if (!surfaces && (!tallies->current || tallies->sides || tallies->crossings))
+            return ALEA_ERR_INVALID_ARG;
+        if (surfaces && (!tallies->sides || !tallies->crossings)) return ALEA_ERR_NULL_ARG;
+        if ((tallies->current && bytes > SIZE_MAX / 3) || surfaces > SIZE_MAX / regions ||
+            surfaces > SIZE_MAX / sizeof(*tallies->crossings) / groups / detector_count)
+            return ALEA_ERR_OVERFLOW;
+        current_bytes = tallies->current ? 3*bytes : 0;
+        crossing_bytes = detector_count * surfaces * groups * sizeof(*tallies->crossings);
+        sides_bytes = surfaces * regions;
+    }
     const detector_buffer_t outputs[] = {
         {direct, bytes}, {scattered, bytes}, {contribution, bytes},
-        {results, detector_count * sizeof(*results)}, {multiplication, sizeof(*multiplication)}
+        {results, detector_count * sizeof(*results)}, {multiplication, sizeof(*multiplication)},
+        {tallies ? tallies->current : NULL, current_bytes},
+        {tallies ? tallies->crossings : NULL, crossing_bytes}
     };
     const size_t output_count = sizeof(outputs)/sizeof(*outputs);
     for (size_t i = 0; i < output_count; ++i)
@@ -494,6 +543,21 @@ alea_error_t alea_detector_response_many(alea_system_t* sys,
         overlaps_outputs(outputs, output_count, options, sizeof(*options)) ||
         (mode != ALEA_RR_ADJOINT && overlaps_outputs(outputs, output_count, source, values * sizeof(*source))))
         return ALEA_ERR_INVALID_ARG;
+    if (tallies) {
+        if (overlaps_outputs(outputs, output_count, tallies, sizeof(*tallies)) ||
+            overlaps_outputs(outputs, output_count, tallies->sides, sides_bytes))
+            return ALEA_ERR_INVALID_ARG;
+        for (size_t s = 0; s < tallies->surface_count; ++s) {
+            bool negative = false, positive = false;
+            const signed char* sides = tallies->sides + s*regions;
+            for (size_t r = 0; r < regions; ++r) {
+                if (sides[r] < -1 || sides[r] > 1) return ALEA_ERR_INVALID_ARG;
+                negative |= sides[r] == -1;
+                positive |= sides[r] == 1;
+            }
+            if (!negative || !positive) return ALEA_ERR_INVALID_ARG;
+        }
+    }
 
     for (size_t i = 0; i < detector_count; ++i) {
         const alea_direct_problem_t p = coupled_detector_problem(model, &detectors[i]);
@@ -517,7 +581,27 @@ alea_error_t alea_detector_response_many(alea_system_t* sys,
     detector_set_t set = {
         .sys = sys, .model = model, .detectors = detectors, .count = detector_count, .mode = mode,
         .direct = direct, .scattered = scattered, .contribution = contribution,
-        .results = results, .excess = model->excess, .multiplication = multiplication
+        .results = results, .excess = model->excess, .multiplication = multiplication, .tallies = tallies
     };
     return run_detector_set(&set, groups, regions, model->order, model->regions, source, options);
+}
+
+alea_error_t alea_detector_response_many(alea_system_t* sys,
+    const alea_mg_coupled_t* model, alea_rr_mode_t mode,
+    const alea_coupled_detector_t* detectors, size_t detector_count,
+    const double* source, const alea_random_ray_options_t* options, double* direct,
+    double* scattered, double* contribution, alea_detector_result_t* results,
+    double* multiplication) {
+    return detector_response_batch(sys, model, mode, detectors, detector_count, source, options,
+        direct, scattered, contribution, results, multiplication, NULL);
+}
+
+alea_error_t alea_detector_response_currents(alea_system_t* sys,
+    const alea_mg_coupled_t* model, const alea_coupled_detector_t* detectors,
+    size_t detector_count, const double* source, const alea_random_ray_options_t* options,
+    double* direct, double* scattered, double* contribution, alea_detector_result_t* results,
+    double* multiplication, const alea_contributon_tallies_t* tallies) {
+    if (!tallies) return ALEA_ERR_NULL_ARG;
+    return detector_response_batch(sys, model, ALEA_RR_COMBINED, detectors, detector_count,
+        source, options, direct, scattered, contribution, results, multiplication, tallies);
 }

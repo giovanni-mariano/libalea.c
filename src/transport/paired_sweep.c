@@ -17,7 +17,8 @@ typedef struct {
 static alea_error_t pair_group(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t* problem, size_t begin, size_t end, size_t g,
     const double* basis, size_t moments, const double* forward_source,
-    const double* adjoint_source, double multiplier, forward_segment_t* forward, double* contribution) {
+    const double* adjoint_source, double multiplier, const double* direction,
+    forward_segment_t* forward, const alea_contributon_scores_t* scores) {
     double incoming = 0;
     for (size_t j = begin; j < end; ++j) {
         if ((j - begin) % 256 == 0 && alea_interrupted()) return ALEA_ERR_INTERRUPTED;
@@ -48,20 +49,29 @@ static alea_error_t pair_group(const alea_rr_tracks_t* tracks,
         const double source = alea_rr_directional(adjoint_source + index*moments, basis, moments);
         if (!isfinite(source)) return ALEA_ERR_OVERFLOW;
         const forward_segment_t entry = forward[j - begin];
-        const double product = alea_characteristic_product(entry.incoming, entry.source,
-            incoming, source, sigma, length);
-        const double updated = contribution[index] + tracks->weight * (multiplier * product);
+        if (scores->scalar || scores->tallies.current) {
+            const double product = alea_characteristic_product(entry.incoming, entry.source,
+                incoming, source, sigma, length);
+            const alea_error_t error = alea_score_contributon_segment(scores, index, direction,
+                tracks->weight * (multiplier * product));
+            if (error != ALEA_OK) return error;
+        }
         incoming = alea_characteristic_integrate(incoming, source, sigma, length).outgoing;
-        if (!isfinite(updated) || !isfinite(incoming)) return ALEA_ERR_OVERFLOW;
-        contribution[index] = updated;
+        if (!isfinite(incoming)) return ALEA_ERR_OVERFLOW;
+        if (scores->tallies.surface_count && j > begin) {
+            const alea_error_t error = alea_score_contributon_crossing(scores, g,
+                tracks->region_indices[j-1], r, entry.incoming, incoming, tracks->weight, multiplier);
+            if (error != ALEA_OK) return error;
+        }
     }
     return ALEA_OK;
 }
 
-/* A failed replay can leave partial scores in contribution. */
-alea_error_t alea_rr_pair(const alea_rr_tracks_t* tracks,
+/* A failed replay can leave partial scores. */
+alea_error_t alea_rr_pair_scores(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t* problem, const double* forward_source,
-    const double* adjoint_source, double* contribution) {
+    const double* adjoint_source, const alea_contributon_scores_t* scores) {
+    if ((problem->order || scores->tallies.current) && !tracks->directions) return ALEA_ERR_NULL_ARG;
     const size_t groups = problem->n_groups;
     const size_t moments = (problem->order+1)*(problem->order+1);
     /* The track builder has already validated the ranges and region IDs. */
@@ -89,15 +99,22 @@ alea_error_t alea_rr_pair(const alea_rr_tracks_t* tracks,
             error = ALEA_ERR_INVALID_ARG;
             goto done;
         }
-        if (problem->order)
-            alea_rr_basis(tracks->directions + 3*ray, problem->order, basis);
+        const double* direction = tracks->directions ? tracks->directions + 3*ray : NULL;
+        if (problem->order) alea_rr_basis(direction, problem->order, basis);
         for (size_t g = 0; g < groups; ++g) {
             error = pair_group(tracks, problem, begin, end, g, basis, moments,
-                               forward_source, adjoint_source, multiplier, forward, contribution);
+                               forward_source, adjoint_source, multiplier, direction, forward, scores);
             if (error != ALEA_OK) goto done;
         }
     }
 done:
     free(forward);
     return error;
+}
+
+alea_error_t alea_rr_pair(const alea_rr_tracks_t* tracks,
+    const alea_random_ray_problem_t* problem, const double* forward_source,
+    const double* adjoint_source, double* contribution) {
+    const alea_contributon_scores_t scores = {.scalar = contribution};
+    return alea_rr_pair_scores(tracks, problem, forward_source, adjoint_source, &scores);
 }

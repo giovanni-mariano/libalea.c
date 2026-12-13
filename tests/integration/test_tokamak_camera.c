@@ -6,6 +6,7 @@
 #include "transport/random_ray_internal.h"
 #include "transport/aperture_quadrature.h"
 #include "transport/replicate_stats.h"
+#include "util/compat.h"
 #include "../reference/tokamak_camera.h"
 
 /* In this synthetic problem the plasma has no attenuation. The upper and
@@ -58,8 +59,9 @@ static size_t local_box(int layer, int side, alea_mg_refinement_box_t* box,
     return nx*(2*ny-1)*2*nz + side;
 }
 
-static void build_camera(camera_t* camera, int factor) {
+static void build_camera_mesh(camera_t* camera, int factor, int split_vacuum) {
     int local = factor == 0;
+    ASSERT(!split_vacuum || factor == 1);
     int refine = local ? 1 : factor;
     ASSERT(refine == 1 || refine == 2);
     int nx = layers*refine, ny = strips*refine, nz = bands*refine;
@@ -97,6 +99,13 @@ static void build_camera(camera_t* camera, int factor) {
     alea_mg_source_mesh_t mesh[cells] = {
         {.kind = ALEA_MG_MESH_Z, .cut_count = 1, .cuts = &midplane}
     };
+    if (split_vacuum) {
+        mesh[1] = (alea_mg_source_mesh_t){
+            .kind = ALEA_MG_MESH_X, .cut_count = layers+1, .cuts = cam_x_edges
+        };
+        camera->joint_region += layers+1;
+        camera->count += layers+1;
+    }
     alea_mg_refinement_box_t boxes[cells] = {0};
     local_cuts_t cuts[cells];
     if (local) camera->count = 3;
@@ -154,6 +163,10 @@ static void build_camera(camera_t* camera, int factor) {
     const double pi = acos(-1.0);
     camera->volumes[0] = camera->volumes[1] = pi*pi*CAM_MAJOR*CAM_MINOR*CAM_MINOR;
     camera->source[CAM_BINS + CAM_FAST] = 1/camera->volumes[1];
+}
+
+static void build_camera(camera_t* camera, int factor) {
+    build_camera_mesh(camera, factor, 0);
 }
 
 static alea_aperture_t aperture(int channel, size_t q) {
@@ -423,6 +436,103 @@ static void focus_camera(camera_t* camera) {
     ASSERT_EQ(alea_mg_coupled_set_ray_focus(camera->model, center, radius, .8), ALEA_OK);
 }
 
+/* Each x plane separates the entire source from the aperture. The vacuum
+ * mesh continues the material interfaces through the bores and exterior.
+ * Only fast neutrons leave the plasma, even for the photon detector. */
+TEST(camera_contributon_balance) {
+    camera_t camera = {0};
+    build_camera_mesh(&camera, 1, 1);
+    if (alea_test_current_failed) return;
+    focus_camera(&camera);
+    if (alea_test_current_failed) return;
+    enum { planes = layers+1, vacuum = planes, metal, plasma, surfaces,
+           solid = 2+planes+1, nr = solid+layers*strips*bands, ng = CAM_BINS,
+           size = ng*nr*ng };
+    ASSERT_EQ(camera.count, nr);
+    signed char sides[surfaces*nr] = {0};
+    for (int r = 0; r < nr; ++r) {
+        /* x slab 0 is upstream, 1..6 inside the panel and collimator. */
+        int slab = r < 2 ? 0 : r < solid ? r-2 : 1+(r-solid)/(strips*bands);
+        for (int p = 0; p < planes; ++p)
+            sides[p*nr+r] = slab > p ? 1 : -1;
+        sides[plasma*nr+r] = r < 2 ? -1 : 1;
+        /* Partition the x = 5 cm interface by material on both sides. */
+        if (r >= 2) sides[(r < solid ? vacuum : metal)*nr+r] = sides[2*nr+r];
+    }
+    const double response[ng][ng] = {{1,0,0},{0,1,0},{0,0,1}};
+    alea_coupled_detector_t detectors[ng];
+    for (int d = 0; d < ng; ++d)
+        detectors[d] = (alea_coupled_detector_t){
+            .aperture = aperture(CAM_UPPER, 1), .max_distance = CAM_FLIGHT,
+            .volumes = camera.volumes, .response = response[d]
+        };
+    double direct[size], scattered[size], scalar[size], current[3*size];
+    alea_detector_result_t results[ng];
+    alea_contributon_crossing_t crossed[ng*surfaces*ng];
+    const alea_contributon_tallies_t tallies = {
+        .current = current, .surface_count = surfaces, .sides = sides, .crossings = crossed
+    };
+    alea_random_ray_options_t options = {
+        .radius = CAM_BOUNDARY, .seed = 9401, .ray_count = 8192,
+        .max_iterations = 8, .tolerance = 1e-11
+    };
+    const char* mode = getenv("ALEA_CAMERA_CURRENTS");
+    const int study = mode && strcmp(mode, "1") == 0;
+    if (study) options.ray_count = 65536;
+    for (int k = 0; k < (study ? 16 : 1); ++k, ++options.seed) {
+        ASSERT_EQ(alea_detector_response_currents(camera.sys, camera.model, detectors, ng,
+            camera.source, &options, direct, scattered, scalar, results, NULL, &tallies), ALEA_OK);
+        for (int d = 0; d < ng; ++d) {
+            const double rate = results[d].rate;
+            ASSERT(results[d].forward.converged && results[d].adjoint.converged);
+            ASSERT(isfinite(rate) && rate > 0);
+            double net[surfaces] = {0};
+            for (int p = 0; p < surfaces; ++p) {
+                for (int g = 0; g < ng; ++g) {
+                    const alea_contributon_crossing_t c = crossed[(d*surfaces+p)*ng+g];
+                    ASSERT(isfinite(c.positive) && c.positive >= 0);
+                    ASSERT(isfinite(c.negative) && c.negative >= 0);
+                    const double value = c.positive-c.negative;
+                    net[p] += value;
+                    if (p == plasma || p == 0)
+                        ASSERT_NEAR(value, g == CAM_FAST ? rate : 0, rate*1e-10);
+                    if (p == layers)
+                        ASSERT_NEAR(value, g == d ? rate : 0, rate*1e-10);
+                    if (study && d == CAM_GAMMA)
+                        printf("\nface,%d,%d,%d,%.16g,%.16g,%.16g\n",
+                               k, p, g, c.positive, c.negative, rate);
+                }
+                if (p < planes || p == plasma) ASSERT_NEAR(net[p], rate, rate*1e-10);
+            }
+            ASSERT_NEAR(net[vacuum]+net[metal], rate, rate*1e-10);
+            ASSERT(net[vacuum] > 0 && net[metal] > 0);
+            for (int r = 0; r < nr; ++r) {
+                double fast_x = 0;
+                for (int g = 0; g < ng; ++g) {
+                    int i = (d*nr+r)*ng+g;
+                    const double* j = current+3*i;
+                    double norm = hypot(hypot(j[0], j[1]), j[2]);
+                    ASSERT(isfinite(norm) && norm <= scalar[i]*(1+1e-10));
+                    if (d == CAM_FAST) {
+                        ASSERT(j[0] >= CAM_MU*scalar[i]*(1-1e-10));
+                        fast_x += j[0];
+                    }
+                    if (study && d == CAM_GAMMA && r >= solid)
+                        printf("\nvector,%d,%d,%d,%.16g,%.16g,%.16g\n",
+                               k, r-solid, g, j[0], j[1], j[2]);
+                }
+                if (d == CAM_FAST && r == 2+planes)
+                    ASSERT_NEAR(fast_x, rate*(CAM_X-CAM_OUTER), rate*1e-10);
+            }
+            if (!study)
+                printf("\n    Upper bin %d at x=5 cm, vacuum %.3f%%, metal %.3f%%\n",
+                       d, 100*net[vacuum]/rate, 100*net[metal]/rate);
+        }
+    }
+    alea_mg_coupled_destroy(camera.model);
+    alea_destroy(camera.sys);
+}
+
 TEST(camera_focused_green_row) {
     /* Compare a replicated adjoint Green row with a direct forward fold
      * on the same weighted chords. Use the small mesh in routine tests. */
@@ -486,45 +596,102 @@ TEST(camera_reuse_adjoint_rows_for_two_plasma_profiles) {
             .volumes = camera.volumes, .response = response[i%2]
         };
     }
-    const alea_random_ray_options_t options = {
+    enum { samples = 2, profiles = 2, rows = tallies*stride, bins = stride/CAM_BINS };
+    alea_random_ray_options_t options = {
         .radius = CAM_BOUNDARY, .seed = 9401, .ray_count = 8192,
         .max_iterations = 8, .tolerance = 1e-11
     };
-    double direct[tallies*stride], scattered[tallies*stride];
+    double direct[rows], check[rows], scattered[samples*rows], volumes[tallies*bins];
+    for (int i = 0; i < tallies; ++i)
+        memcpy(volumes+i*bins, camera.volumes, bins*sizeof(double));
+    char metadata[768];
+    int length = snprintf(metadata, sizeof metadata,
+            "{\"model\":\"tokamak_camera_v1\",\"data\":\"synthetic cam_data v1\","
+            "\"groups\":[\"fast\",\"slow\",\"photon\"],\"source\":\"particles/cm3/s\","
+            "\"regions\":[\"lower plasma\",\"upper plasma\",\"remaining passive\"],"
+            "\"detectors\":[\"upper n\",\"upper gamma\",\"lower n\",\"lower gamma\"],"
+            "\"rays\":8192,\"focus_cm\":[5.3,0,0,1.6],\"focus_fraction\":0.8,"
+            "\"quadrature\":[2,4,8,12],\"radius_cm\":7,\"flight_cm\":11,"
+            "\"iterations\":8,\"tolerance\":1e-11,\"libalea\":\"%s\"}", alea_version());
+    ASSERT(length > 0 && (size_t)length < sizeof metadata);
+    const alea_green_matrix_t matrix = {
+        .detector_count = tallies, .region_count = bins, .neutron_groups = 2,
+        .photon_groups = 1, .sample_count = samples, .first_seed = options.seed,
+        .volumes = volumes, .direct = direct, .scattered = scattered, .metadata = metadata
+    };
     alea_detector_result_t results[tallies];
-    ASSERT_EQ(alea_detector_response_many(camera.sys, camera.model, ALEA_RR_ADJOINT,
-        detectors, tallies, NULL, &options, direct, scattered, NULL, results, NULL), ALEA_OK);
-    for (int i = 0; i < tallies; ++i) {
-        ASSERT(results[i].adjoint.converged && results[i].forward.iterations == 0);
-        ASSERT(results[i].rate == 0);
-        size_t upper = i*stride + CAM_BINS + CAM_FAST;
-        ASSERT(scattered[upper] > 0);
-        if (i%2) ASSERT(direct[upper] == 0);
-        else ASSERT(direct[upper] > 0);
-        detectors[i].volumes = NULL; /* Only Green normalization needs these. */
-    }
-
-    const double upper_fraction[] = {1, .25};
-    for (size_t j = 0; j < 2; ++j) {
-        double source[stride] = {0};
-        source[CAM_FAST] = (1-upper_fraction[j])/camera.volumes[0];
-        source[CAM_BINS + CAM_FAST] = upper_fraction[j]/camera.volumes[1];
-        ASSERT_EQ(alea_detector_response_many(camera.sys, camera.model, ALEA_RR_FORWARD,
-            detectors, tallies, source, &options, NULL, NULL, NULL, results, NULL), ALEA_OK);
+    for (int k = 0; k < samples; ++k) {
+        options.seed = matrix.first_seed+k;
+        ASSERT_EQ(alea_detector_response_many(camera.sys, camera.model, ALEA_RR_ADJOINT,
+            detectors, tallies, NULL, &options, k ? check : direct, scattered+k*rows, NULL,
+            results, NULL), ALEA_OK);
+        if (k) ASSERT_EQ(memcmp(direct, check, sizeof direct), 0);
         for (int i = 0; i < tallies; ++i) {
-            ASSERT(results[i].forward.converged && results[i].adjoint.iterations == 0);
-            double folded = 0;
-            ASSERT_EQ(alea_rr_fold_profile(camera.count, CAM_BINS, camera.volumes, source,
-                direct+i*stride, scattered+i*stride, &folded), ALEA_OK);
-            ASSERT(folded > 0);
-            ASSERT_NEAR(results[i].rate, folded, 1e-10*folded);
+            ASSERT(results[i].adjoint.converged && results[i].forward.iterations == 0);
+            ASSERT(results[i].rate == 0);
+            size_t upper = i*stride + CAM_BINS + CAM_FAST;
+            ASSERT(scattered[k*rows+upper] > 0);
+            if (i%2) ASSERT(direct[upper] == 0);
+            else ASSERT(direct[upper] > 0);
         }
-        const double upper = results[CAM_UPPER*2].rate;
-        const double lower = results[CAM_LOWER*2].rate;
-        ASSERT(j == 0 ? upper > lower : lower > upper);
+    }
+    const char* output = getenv("ALEA_CAMERA_GREEN_PATH");
+    char temporary[4096];
+    const int keep = output && *output;
+    const char* path = keep ? output : temporary;
+    FILE* reserved = keep ? fopen(output, "wbx") : alea_tmpfile(temporary);
+    ASSERT(reserved);
+    ASSERT_EQ(fclose(reserved), 0);
+    ASSERT_EQ(alea_green_matrix_write(path, &matrix), ALEA_OK);
+
+    /* Independent forward reference for the same two track sets. */
+    for (int i = 0; i < tallies; ++i) detectors[i].volumes = NULL;
+    const double upper_fraction[profiles] = {1, .25};
+    double source[profiles*stride] = {0}, reference[samples][profiles*tallies];
+    for (int j = 0; j < profiles; ++j) {
+        source[j*stride+CAM_FAST] = (1-upper_fraction[j])/camera.volumes[0];
+        source[j*stride+CAM_BINS+CAM_FAST] = upper_fraction[j]/camera.volumes[1];
+        for (int k = 0; k < samples; ++k) {
+            options.seed = matrix.first_seed+k;
+            ASSERT_EQ(alea_detector_response_many(camera.sys, camera.model, ALEA_RR_FORWARD,
+                detectors, tallies, source+j*stride, &options, NULL, NULL, NULL, results, NULL), ALEA_OK);
+            for (int i = 0; i < tallies; ++i) {
+                ASSERT(results[i].forward.converged && results[i].adjoint.iterations == 0);
+                reference[k][j*tallies+i] = results[i].rate;
+            }
+            const double upper = results[CAM_UPPER*2].rate;
+            const double lower = results[CAM_LOWER*2].rate;
+            ASSERT(j == 0 ? upper > lower : lower > upper);
+        }
     }
     alea_mg_coupled_destroy(camera.model);
     alea_destroy(camera.sys);
+
+    alea_green_matrix_t* saved = NULL;
+    alea_rr_estimate_t rates[profiles*tallies];
+    ASSERT_EQ(alea_green_matrix_read(path, 0, &saved), ALEA_OK);
+    if (!keep) ASSERT_EQ(remove(path), 0);
+    /* A swap of two samples would preserve both summary statistics. */
+    for (int k = 0; k < samples; ++k) {
+        alea_green_matrix_t one = *saved;
+        one.sample_count = 1;
+        one.first_seed += k;
+        one.scattered += k*rows;
+        ASSERT_EQ(alea_green_matrix_fold(&one, source, profiles, rates), ALEA_OK);
+        for (int i = 0; i < profiles*tallies; ++i) {
+            ASSERT(isfinite(rates[i].mean) && isnan(rates[i].standard_error));
+            ASSERT_NEAR(rates[i].mean, reference[k][i], 1e-10*reference[k][i]);
+        }
+    }
+    ASSERT_EQ(alea_green_matrix_fold(saved, source, profiles, rates), ALEA_OK);
+    alea_green_matrix_destroy(saved);
+    for (int i = 0; i < profiles*tallies; ++i) {
+        const double a = reference[0][i], b = reference[1][i];
+        ASSERT(a > 0 && b > 0);
+        ASSERT(isfinite(rates[i].mean) && isfinite(rates[i].standard_error));
+        ASSERT_NEAR(rates[i].mean, (a+b)/2, 1e-10*a);
+        ASSERT_NEAR(rates[i].standard_error, fabs(a-b)/2, 1e-10*a);
+    }
 }
 
 TEST(camera_local_refinement) {

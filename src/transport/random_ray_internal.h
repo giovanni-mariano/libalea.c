@@ -6,6 +6,7 @@
 #include "alea_random_ray.h"
 #include "alea_raycast.h"
 #include "coupled_internal.h"
+#include "contributon_internal.h"
 
 alea_error_t alea_rr_trace_row(alea_system_t* sys, const alea_mg_coupled_t* model,
     const alea_raycast_batch_result_t* batch, size_t ray, const double* origin,
@@ -35,6 +36,10 @@ alea_error_t alea_rr_with_tracks(alea_system_t* sys,
 alea_error_t alea_rr_pair(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t* problem, const double* forward_source,
     const double* adjoint_source, double* contribution);
+
+alea_error_t alea_rr_pair_scores(const alea_rr_tracks_t* tracks,
+    const alea_random_ray_problem_t* problem, const double* forward_source,
+    const double* adjoint_source, const alea_contributon_scores_t* scores);
 
 /* With physical=false, omit the common projected area for moment projection. */
 alea_error_t alea_rr_sampled_volumes(const alea_rr_tracks_t* tracks, size_t regions,
