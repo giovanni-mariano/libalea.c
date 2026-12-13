@@ -250,6 +250,8 @@ NUCDATA_SRCS = \
 TRANSPORT_SRCS = \
 	$(TRANSPORT_DIR)/material_binding.c \
 	$(TRANSPORT_DIR)/fixed_source.c \
+	$(TRANSPORT_DIR)/random_ray.c \
+	$(TRANSPORT_DIR)/random_ray_iteration.c \
 	$(TRANSPORT_DIR)/adjoint.c \
 	$(TRANSPORT_DIR)/multigroup_material.c \
 	$(TRANSPORT_DIR)/source.c \

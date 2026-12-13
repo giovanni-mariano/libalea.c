@@ -131,3 +131,28 @@ Astra reviewed the code and added a [CSG reciprocity test](../tests/integration/
 revision both characteristic binaries passed again. A separate 100-digit
 reference check covered 2,079 cases with optical depths from 1e-20 to 1e3.
 The next phase 1 task is the forward Random Ray sweep and scattering balance.
+
+## D011 Fixed random chords for the first forward sweep
+
+2026-12-13 · Planned baseline implemented · Phase 1
+
+[The forward API](../include/alea_random_ray.h) samples two independent uniform
+points on a sphere for each chord. This gives cosine incidence and zero
+incoming flux at the spherical boundary, including through long void paths.
+Replay one fixed sample throughout isotropic source iteration. A fixed sample
+separates iteration residuals from sampling variability and costs memory
+proportional to the number of segments. Resampling remains an open comparison.
+
+The sweep carries angular flux multiplied by $4\pi$. Divide each region's
+summed track integrals by its total sampled length for scalar flux. Multiply
+sampled lengths by $\pi R^2/N$ for region volumes. Reject missed regions.
+Balance uses those sampled volumes, so check absolute normalization separately.
+
+The prototype requires flat geometry, transmissive surfaces, explicit void
+and one region per cell. The [sphere test](../tests/integration/test_random_ray.c)
+checks the constant scattering source approximation. With the same unit
+sphere, total coefficient 1/cm, scattering 0.6/cm and seeds 1 through 12,
+relative RMS flux errors against the one-region solution were 1.163%, 0.463%
+and 0.174% for 256, 2048 and 16384 chords respectively. The largest relative
+particle imbalance was below 3.3e-13. Spatial discretization error and
+collimated detector accuracy require separate benchmarks.

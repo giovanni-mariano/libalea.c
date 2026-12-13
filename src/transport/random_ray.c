@@ -1,0 +1,166 @@
+// SPDX-FileCopyrightText: 2026 Giovanni MARIANO
+// SPDX-License-Identifier: MPL-2.0
+
+#include "random_ray_internal.h"
+#include "alea_raycast.h"
+#include "rng/alea_rng.h"
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const double pi = 3.14159265358979323846;
+
+static alea_error_t validate_model(alea_system_t* sys,
+    const alea_random_ray_region_t* regions, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        const alea_random_ray_region_t* r = &regions[i];
+        if (!isfinite(r->source) || !isfinite(r->total) || !isfinite(r->scatter) ||
+            r->source < 0 || r->scatter < 0 || r->scatter > r->total)
+            return ALEA_ERR_INVALID_ARG;
+        alea_cell_info_t cell;
+        if (alea_cell_get_info(sys, i, &cell) != 0) return ALEA_ERR_INVALID_STATE;
+        if (cell.universe_id != 0 || cell.fill_universe > 0 || cell.lat_type)
+            return ALEA_ERR_UNSUPPORTED;
+    }
+    for (size_t i = 0; i < alea_surface_count(sys); ++i) {
+        alea_boundary_type_t boundary;
+        if (alea_surface_get(sys, i, NULL, NULL, NULL, NULL, &boundary) != 0)
+            return ALEA_ERR_INVALID_STATE;
+        if (boundary != ALEA_BOUNDARY_TRANSMISSIVE) return ALEA_ERR_UNSUPPORTED;
+    }
+    return ALEA_OK;
+}
+
+/* Two independent uniform points on a sphere generate the cosine incidence
+ * law: mu^2 = (1 - dot(n_start, n_end))/2 is uniform. */
+static alea_error_t sample_chords(const alea_random_ray_options_t* options,
+    double* origins, double* directions, double* lengths) {
+    for (size_t i = 0; i < options->ray_count; ++i) {
+        double points[2][3];
+        for (size_t end = 0; end < 2; ++end) {
+            double u, v;
+            if (alea_rng_uniform53_at(ALEA_RNG_PHILOX4X32_10, options->seed,
+                    ALEA_RNG_DOMAIN_TRANSPORT_SOURCE_POSITION, i, 2*end, &u) ||
+                alea_rng_uniform53_at(ALEA_RNG_PHILOX4X32_10, options->seed,
+                    ALEA_RNG_DOMAIN_TRANSPORT_SOURCE_POSITION, i, 2*end+1, &v))
+                return ALEA_ERR_INVALID_STATE;
+            double z = 2*u - 1;
+            double radial = sqrt(1 - z*z);
+            points[end][0] = radial * cos(2*pi*v);
+            points[end][1] = radial * sin(2*pi*v);
+            points[end][2] = z;
+        }
+        double* direction = directions + 3*i;
+        for (int k = 0; k < 3; ++k) {
+            origins[3*i+k] = options->center[k] + options->radius * points[0][k];
+            direction[k] = points[1][k] - points[0][k];
+        }
+        double norm = hypot(hypot(direction[0], direction[1]), direction[2]);
+        if (!(norm > 0)) return ALEA_ERR_INVALID_STATE;
+        lengths[i] = options->radius * norm;
+        for (int k = 0; k < 3; ++k) direction[k] /= norm;
+    }
+    return ALEA_OK;
+}
+
+/* Batch tracing has one common distance limit. Clip each row to its own
+ * chord before iterating and require continuous coverage, including void. */
+static alea_error_t solve_tracks(alea_system_t* sys, const alea_raycast_batch_result_t* batch,
+    const double* chords, const alea_random_ray_options_t* options,
+    const alea_random_ray_region_t* regions, size_t count, double* flux,
+    alea_random_ray_result_t* result) {
+    size_t n = alea_raycast_batch_segment_count(batch);
+    if (!n) return ALEA_ERR_INVALID_STATE;
+    if (n > SIZE_MAX / sizeof(double) || n > SIZE_MAX / sizeof(size_t))
+        return ALEA_ERR_OVERFLOW;
+    uint64_t* offsets = malloc((options->ray_count + 1) * sizeof(*offsets));
+    size_t* indices = malloc(n * sizeof(*indices));
+    double* lengths = malloc(n * sizeof(*lengths));
+    alea_error_t error = ALEA_ERR_OUT_OF_MEMORY;
+    if (!offsets || !indices || !lengths) goto done;
+
+    const uint64_t* rows = alea_raycast_batch_ray_offsets(batch);
+    const double* enter = alea_raycast_batch_t_enter(batch);
+    const double* exit_t = alea_raycast_batch_t_exit(batch);
+    const int32_t* ids = alea_raycast_batch_cell_ids(batch);
+    const double epsilon = 1e-10 * options->radius;
+    size_t used = 0;
+    error = ALEA_ERR_INVALID_STATE;
+    offsets[0] = 0;
+    for (size_t i = 0; i < options->ray_count; ++i) {
+        double position = 0;
+        for (size_t j = rows[i]; j < rows[i+1] && position < chords[i]; ++j) {
+            if (fabs(enter[j] - position) > epsilon) goto done;
+            /* A rounded launch point can lie just outside a coincident surface. */
+            if (position == 0 && ids[j] < 0 && exit_t[j] <= epsilon) continue;
+            int index = alea_cell_find(sys, ids[j]);
+            if (index < 0 || (size_t)index >= count) goto done;
+            double end = fmin(exit_t[j], chords[i]);
+            if (!(end > position)) goto done;
+            indices[used] = (size_t)index;
+            lengths[used++] = end - position;
+            position = end;
+            if (chords[i] - position <= epsilon) break;
+        }
+        if (chords[i] - position > epsilon || position == 0) goto done;
+        offsets[i+1] = used;
+    }
+    /* With 4pi-scaled angular flux, the boundary measure per ray is
+     * surface area times pi / (4pi N), i.e. projected area / N. */
+    const alea_rr_tracks_t tracks = {
+        .ray_count = options->ray_count, .offsets = offsets,
+        .region_indices = indices, .lengths = lengths,
+        .weight = pi * options->radius * options->radius / options->ray_count
+    };
+    error = alea_rr_iterate(&tracks, regions, count, options->max_iterations,
+                            options->tolerance, flux, result);
+done:
+    free(lengths);
+    free(indices);
+    free(offsets);
+    return error;
+}
+
+alea_error_t alea_random_ray_forward(alea_system_t* sys,
+    const alea_random_ray_region_t* regions, size_t count,
+    const alea_random_ray_options_t* options, double* flux,
+    alea_random_ray_result_t* result) {
+    if (result) *result = (alea_random_ray_result_t){0};
+    if (count > SIZE_MAX / sizeof(*flux)) return ALEA_ERR_OVERFLOW;
+    if (flux) memset(flux, 0, count * sizeof(*flux));
+    if (!sys || !regions || !options || !flux || !result) return ALEA_ERR_NULL_ARG;
+    size_t rays = options->ray_count;
+    if (!count || count != alea_cell_count(sys) || !rays || !options->max_iterations ||
+        !isfinite(options->tolerance) || options->tolerance <= 0 ||
+        options->tolerance >= 1 || !(options->radius > 0) ||
+        !isfinite(pi * options->radius * options->radius))
+        return ALEA_ERR_INVALID_ARG;
+    for (int k = 0; k < 3; ++k)
+        if (!isfinite(options->center[k])) return ALEA_ERR_INVALID_ARG;
+    if (rays > SIZE_MAX / (7 * sizeof(double))) return ALEA_ERR_OVERFLOW;
+    alea_error_t error = validate_model(sys, regions, count);
+    if (error != ALEA_OK) return error;
+
+    double* origins = malloc(7 * rays * sizeof(double));
+    if (!origins) return ALEA_ERR_OUT_OF_MEMORY;
+    double* directions = origins + 3*rays;
+    double* chords = directions + 3*rays;
+    alea_raycast_batch_result_t* batch = alea_raycast_batch_result_create();
+    error = batch ? sample_chords(options, origins, directions, chords) :
+                    ALEA_ERR_OUT_OF_MEMORY;
+    const alea_raycast_batch_options_t request = {
+        .struct_size = sizeof(request), .projected_depth = -1
+    };
+    if (error == ALEA_OK && alea_raycast_hier_batch(sys, origins, directions,
+            rays, 2*options->radius, &request, batch) != 0)
+        error = ALEA_ERR_INVALID_STATE;
+    if (error == ALEA_OK)
+        error = solve_tracks(sys, batch, chords, options, regions, count, flux, result);
+    alea_raycast_batch_result_destroy(batch);
+    free(origins);
+    if (error != ALEA_OK) {
+        memset(flux, 0, count * sizeof(*flux));
+        *result = (alea_random_ray_result_t){0};
+    }
+    return error;
+}
