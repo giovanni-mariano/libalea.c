@@ -81,6 +81,164 @@ GIL during each bounded page call to prevent concurrent Python mutation.
 `System.slice_error_page()` remains a convenience call for one page and creates
 a fresh native query each time.
 
+## Random Ray diagnostics
+
+The [camera example](../../examples/python/03_random_ray_camera.py) builds a toroidal
+source, two collimator bores and four detector responses. It uses synthetic
+multigroup data and only requires PyAlea and NumPy. From the repository root
+with the same Python interpreter used to build the extension, run
+
+```sh
+make -C bindings/python -j4
+export PYTHONPATH="$PWD/bindings/python/build/$(python3 bindings/python/scripts/config.py value python-tag)-$(python3 bindings/python/scripts/config.py value platform)/package"
+python3 examples/python/03_random_ray_camera.py output
+python3 examples/python/03_random_ray_camera.py output --reuse --emission 1e14
+```
+
+The first command running the example writes `output/camera.grn` and
+`output/profiles.csv`. The second reads the same matrix and replaces the
+CSV with rates for 101 plasma profiles at the specified total emission
+in fast neutrons/s. It runs no transport. Two independent chord sets keep
+the example short. Use more for a sampling uncertainty study.
+
+For an interactive version, install JupyterLab, Matplotlib and ipywidgets
+in the environment used to build PyAlea. From the repository root, run
+
+```sh
+python3 -m jupyterlab examples/python/04_camera_diagnostics.ipynb
+```
+
+From an extracted archive, open `examples/04_camera_diagnostics.ipynb`.
+Keep `03_random_ray_camera.py` and `camera_study.py` beside the notebook.
+Choose **Run All**. Adjust the fraction of emission above the midplane,
+total emission, detector channel and extra fast absorption. **Check with
+transport** compares the linear estimate with a fresh forward solve.
+Without ipywidgets, edit `initial` and rerun the controls cell.
+
+For spatial Green functions, open [05_plasma_green.ipynb](../../examples/python/05_plasma_green.ipynb)
+beside the camera notebook. The adjoint solve produces response coefficients
+for 88 toroidal source bins. Select the emitted group and plot direct,
+scattered or total counts per emitted particle. The example folds a Gaussian
+emission density with these coefficients and the clipped bin volumes.
+
+The initial solve of the command-line camera also compares the absorption sensitivity from the
+contribution map with two forward perturbations using identical chords.
+It prints the first-order percentage change expected when the collimator
+fast absorption increases by 0.01/cm with all transfer coefficients fixed.
+
+### Trying a detector solve
+
+In a Python session at the repository root, reuse the example geometry
+and place one fast neutron per second in the upper half of the torus.
+
+```python
+import runpy
+import numpy as np
+import pyalea
+
+camera = runpy.run_path("examples/python/03_random_ray_camera.py")
+system, config = camera["camera"]()
+volumes = config["detectors"][0]["volumes"]
+source = camera["profiles"](volumes, np.array([1.0]), 1.0)[0]
+
+forward = pyalea.detector_response(system, dict(config, mode="forward", source=source))
+adjoint = pyalea.detector_response(system, dict(config, mode="adjoint"))
+green = adjoint["direct"] + adjoint["scattered"]
+folded = (green * source * volumes[:, None]).sum(axis=(1, 2))
+np.testing.assert_allclose(folded, forward["rates"], rtol=1e-10)
+
+cut = dict(center=[5, 0, 0], normal=[1, 0, 0])
+bore = dict(center=[5, 0, .45], normal=[1, 0, 0], radius=.29)
+combined = pyalea.detector_response(
+    system, dict(config, mode="combined", source=source, contribution=True, planes=[cut, bore])
+)
+positive, negative = np.moveaxis(combined["crossings"], -1, 0)
+net = (positive - negative).sum(axis=-1)
+print("Upper bore as percent of each detector rate", 100 * net[:, 1] / combined["rates"])
+```
+
+The example uses common volumes for every detector. With different
+volumes use the corresponding row for each detector. Net crossing rates
+include repeated passages in both directions. A plane cutting a scattering
+region can have a local imbalance due to the region-averaged source.
+Check spatial refinement before interpreting a patch percentage.
+Only compute a percentage for a positive detector rate.
+
+### Input conventions
+
+Use a flat `System` with transmissive surfaces and explicit vacuum cells
+throughout the traced domain. Keep the system and input buffers unchanged
+during the call. Supply a dictionary to `detector_response(system, config)`.
+Let N and P denote neutron and photon group counts, G = N + P, L the
+Legendre order, R the number of source regions, and T the detector count.
+All lengths are in cm. Neutron groups precede photon groups.
+
+| Key | Contents |
+|---|---|
+| `mode` | `"combined"` (default), `"forward"` or `"adjoint"` |
+| `neutron_groups`, `photon_groups`, `order` | Positive group counts and optional Legendre order, default 0 |
+| `materials` | List of macroscopic coefficient dictionaries, in 1/cm |
+| `cell_material` | One zero-based index into that list per cell in internal cell order, −1 for vacuum |
+| `meshes` | Optional list in cell order. Each entry is `None` or a dictionary with `kind`, increasing `cuts` and optional `center`. Kinds are `x`, `y`, `z`, `sphere` and `cylinder_z`. Regions follow cell order then increasing mesh coordinate. |
+| `options` | Sampling sphere `radius`, optional `center`, `ray_count`, `seed`, `max_iterations` and `tolerance` |
+| `focus` | Optional sampling sphere with `center`, `radius` and a chord `fraction` strictly between 0 and 1 |
+| `detectors` | List of aperture and response dictionaries |
+| `source` | Isotropic emission density [R,G] in particles/(cm³ s) for forward and combined modes |
+
+For each species supply `neutron_total` or `photon_total` with one entry
+per group and `neutron_transfer` or `photon_transfer` with shape
+[L+1, incoming group, outgoing group]. Keep the leading dimension for
+isotropic scattering. Use forward transfer matrices even for adjoint
+solves. For coupled production include both `prompt_production` [N] and
+`prompt_transfer` [L+1,N,P]. Optional `neutron_excess` and `photon_excess`
+default to zero.
+
+Each detector has a disk `center`, scene-facing `normal`, `radius`,
+acceptance cosine `mu_min`, quadrature counts `radial_bins`,
+`disk_azimuths`, `cosine_bins`, `direction_azimuths`, and `max_distance`
+for the last flight. Supply `response` [G] in counts per incident particle.
+For adjoint and combined solves, supply `volumes` [R] in cm³. Zero
+excludes a source column. Passive regions still participate in transport.
+
+### Outputs and storage
+
+| Mode | Main outputs |
+|---|---|
+| `forward` | `rates` [T] in counts/s |
+| `adjoint` | `direct` and `scattered` [T,R,G] in counts per emitted particle |
+| `combined` | Both sets of outputs and optional maps |
+
+Each result includes `reports`, one dictionary per detector with
+`forward` and `adjoint` entries. Unused directions are `None`. A selected
+direction reports iteration count, residual, convergence and balance
+terms. The residual is the largest final relative change over species.
+A species without self-scattering needs only one sweep and can report
+a change of 1 from its zero initial field even when converged. The
+forward balance uses sampled volumes. A solve that reaches the iteration limit without convergence
+raises `RuntimeError`. A forward solve also returns `multiplication`.
+The binding copies the geometry and input data for each solve and
+returns NumPy-owned arrays. Account for the copies when sizing large cases.
+
+In combined mode set `contribution=True` for the integrated flux–importance
+product [T,R,G] or `current=True` for its vector current [T,R,G,3], both in
+counts cm/s. For crossings, supply either `sides` [S,R] for oriented region
+interfaces (−1 to +1, 0 excluded) or `planes` for S planes or disks.
+A plane has a center and normal, with zero or omitted radius for an
+unbounded plane and positive radius for a disk. Geometric planes are
+scored separately from the vector current and region interface options.
+The `crossings` array has shape [T,S,G,2] in counts/s, with positive
+travel first.
+
+Use `green_matrix_write(path, matrix)` and `green_matrix_read(path)` for
+native ALEAGRN1 files. The matrix contains `direct` [T,R,G], `volumes`
+[T,R], `scattered` [samples,T,R,G], `neutron_groups`, `photon_groups`,
+`first_seed` and a nonempty UTF-8 `metadata` string. Save separate
+scattered rows from successive seeds and describe the model and group
+ordering in JSON metadata. Verify that metadata before reuse.
+`green_matrix_fold(matrix, density)` accepts [profiles,R,G] and returns
+`mean` and `standard_error` arrays [profiles,T] in counts/s. The latter is
+NaN for one sample. These estimates cover chord sampling only.
+
 ## Unix development build
 
 To create an isolated development environment with `uv`, run from the repository
@@ -158,7 +316,8 @@ system = pyalea.System()
 From an extracted archive, run `python examples/01_geometry.py output` to
 build, query, export, and reload a model, or
 `python examples/02_visualization.py output` to save slice and cutaway images.
-Both need only pyalea and NumPy. The transport examples require external ACE
+The geometry, visualization and Random Ray camera scripts need only PyAlea
+and NumPy. The fixed-source Monte Carlo examples require external ACE
 nuclear data and describe their inputs in their module docstrings.
 
 Standalone primitives can be evaluated without creating a `System`:

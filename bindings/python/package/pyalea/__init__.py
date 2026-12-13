@@ -17,6 +17,7 @@ _PUBLIC_NAMES = {
     "load_mcnp", "load_mcnp_string", "load_openmc", "load_openmc_string",
     "load_alea", "load_alea_string",
     "generate_void", "transport_run", "version", "parallel_max_threads", "set_parallel_threads",
+    "detector_response", "green_matrix_read", "green_matrix_write", "green_matrix_fold",
     "get_error", "clear_error", "set_log_level", "get_log_level",
     "primitive_evaluate",
     "enable_logging", "disable_logging", "parse_zaid", "reaction_classify",

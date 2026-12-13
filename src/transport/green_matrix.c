@@ -339,7 +339,7 @@ alea_error_t alea_green_matrix_fold(const alea_green_matrix_t* matrix, const dou
         for (size_t t = 0; t < matrix->detector_count; ++t) {
             const double* volumes = matrix->volumes + t*matrix->region_count;
             const size_t offset = t*layout.profile_entries;
-            alea_rr_estimate_t estimate;
+            alea_rr_estimate_t estimate = {0};
             for (size_t s = 0; s < matrix->sample_count; ++s) {
                 double rate;
                 error = alea_rr_fold_profile(matrix->region_count, layout.groups, volumes, profile,

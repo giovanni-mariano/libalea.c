@@ -1429,3 +1429,125 @@ Reproduce the two-mesh study from the repository root.
 make bin/tests/integration/test_tokamak_camera
 ALEA_CAMERA_CURRENTS=planes bin/tests/integration/test_tokamak_camera camera_contributon_balance
 ```
+
+## D034 Prioritize Python access to the coupled detector workflow
+
+2026-12-13 · Native PyAlea diagnostics
+
+Expose the existing detector and Green matrix APIs in Python before
+adding further solver features. Use the same System geometry and the
+same multigroup solver as C. Keep caller-supplied group data, cell
+indices, mesh cuts, source normalization and angular order explicit.
+Use the configuration dictionary convention of `transport_run`.
+The [binding guide](../bindings/python/README.md#random-ray-diagnostics)
+describes the inputs, result arrays and their units.
+
+Use `detector_response` to select the forward, adjoint or combined
+calculation. The combined mode can return the paired product, vector
+current, region-interface scores or geometric plane and disk crossings.
+Keep the existing distinction between source-independent Green rows
+and source-dependent contribution maps. Use `green_matrix_write`,
+`green_matrix_read` and `green_matrix_fold` with the D028 format.
+One scattered sample corresponds to one independent set of rays.
+Folding densities within each sample preserves the column correlations.
+
+The [Python camera](../examples/python/03_random_ray_camera.py) builds
+the D028 two-channel geometry directly from PyAlea primitives. It uses
+the same two neutron groups, one photon group, 75 source regions and
+four detector responses. The embedded synthetic transfer matrices
+make this a quick test without a nuclear data installation. The two
+seeds 9401 and 9402 are sufficient for checking the interface.
+Precision studies require additional samples.
+
+### Absorption check
+
+At fixed group transfer and source, the derivative of the detector rate
+with respect to fast neutron absorption in the collimator equals the
+negative sum of the fast group contribution over the collimator regions.
+The example changes the fast total by ±10⁻⁵ cm⁻¹ while keeping transfer
+fixed. Both forward solves use the same seed and focus as the combined
+solve. Check the derivative by central differencing, then use it to
+estimate the fractional effect of adding 0.01 cm⁻¹ absorption. This
+linear estimate applies to a small pure absorption perturbation. A
+material substitution that changes scattering or photon production
+requires the corresponding transfer changes.
+
+### Scope
+
+The initial Python interface constructs a coupled model for each solve.
+It supports one-dimensional source mesh cuts in individual cells.
+Local refinement boxes, automatic nuclear data preparation and persistent
+transport states for replay remain future work. Users can already vary
+plasma profiles without geometry or transport by reloading a matrix.
+
+### Cross-checks
+
+In the two-seed camera run, the Python build reproduced every direct
+and scattered entry of the C regression file and its physical volumes
+exactly. Reading and writing that file through PyAlea preserved its bytes.
+The Python 3.13 and 3.14 builds produced identical example files. For 101
+profiles at 10¹⁴ fast neutrons/s, the largest difference from the
+standalone reference reader divided by the mean rate was below 4 × 10⁻¹⁶
+for both the mean and its standard error. These are interface checks
+using the same transport model.
+
+The Python configuration snapshots the system and input arrays for a
+solve. This keeps them alive through native execution at the cost of
+additional memory. Nonconvergence raises an exception. Successful calls
+return reports for each detector, with a missing solve direction represented
+by `None`. See the [solver tests](../bindings/python/tests/test_diagnostics.py)
+and [file tests](../bindings/python/tests/test_green.py).
+
+## D035 Explore source profiles and absorption changes in Jupyter
+
+2026-12-13 · Interactive camera study
+
+Use the [notebook](../examples/python/04_camera_diagnostics.ipynb) and
+[CameraStudy](../examples/python/camera_study.py) to exercise D034 with
+the same geometry and synthetic cross sections as the command-line camera.
+Keep plotting and widget dependencies optional for the Python package.
+
+For each ray seed, solve the two unit fast-neutron sources with identical
+rays. At fixed geometry, materials and detector responses, a mixture of
+these sources gives the corresponding linear combination of their forward
+fields. Fold the Green matrix per seed for rates and sampling errors.
+Store the two source-dependent contribution maps and signed crossings
+separately in memory. The Green file alone cannot reconstruct those maps.
+
+The [dashboard](tokamak_camera_dashboard.png) sums the volume-integrated
+fast contribution over the two y strips and divides by detector rate.
+Each bin is in cm. For added absorption in the collimator, sum only its
+bins and multiply by the negative absorption increment in inverse cm
+to estimate the fractional rate change. The verification button changes
+the fast total with all production terms fixed and recomputes the forward
+response on the same rays. Large changes can exceed the linear regime.
+
+The [tests](../bindings/python/tests/test_camera_study.py) compare a mixed
+profile with native solves, check complete-plane balance and verify the
+slope by finite difference. Two seeds suffice to exercise the interface.
+These comparisons use the same solver and provide no independent physics
+benchmark.
+
+## D036 Resolve the plasma Green functions in R and Z
+
+2026-12-13 · Spatial detector response
+
+The two half-tori in D034 allow only two emission coefficients per group
+and detector. For the [spatial maps](tokamak_camera_green.png), split
+the plasma into ten Z slabs with cylindrical cuts in major radius.
+Of 100 rectangles, 88 intersect the plasma with positive volume. Integrate
+the toroidal volume element over each clipped bin. Use the same camera
+materials, bores and apertures as D034.
+
+Run the adjoint without prescribing a plasma profile. The array order is
+detector, Z, R, emitted group. Each coefficient is the expected count per
+isotropic particle emitted uniformly in that toroidal bin. Multiply by
+the bin emission rate to get its contribution to the detector rate.
+Toroidal averaging removes angular location around the machine. Resolving
+a localized emitter would require additional spatial resolution in azimuth.
+
+The [notebook](../examples/python/05_plasma_green.ipynb) increases aperture
+quadrature from 8 × 12 to 48 × 64 polar cosine and azimuth bins. Refining
+the angular quadrature reduced visible banding in the direct response.
+Average scattered terms over four sets of 131072 chords. Sampling noise,
+aperture discretization and volume averaging remain sources of error.

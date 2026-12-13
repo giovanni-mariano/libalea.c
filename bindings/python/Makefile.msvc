@@ -24,6 +24,8 @@ BINDING_SOURCES = \
 	src\pyalea_binding.c \
 	src\_bind_cluster.c \
 	src\_bind_core.c \
+	src\_bind_diagnostics.c \
+	src\_bind_green.c \
 	src\_bind_geo_validator.c \
 	src\_bind_geometry.c \
 	src\_bind_inspect.c \

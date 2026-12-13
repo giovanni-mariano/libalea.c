@@ -624,6 +624,16 @@ static PyObject* mod_enable_logging(PyObject* self, PyObject* Py_UNUSED(ignored)
  * ============================================================================ */
 
 static PyMethodDef mod_methods[] = {
+    {"detector_response", (PyCFunction)mod_detector_response, METH_VARARGS | METH_KEYWORDS,
+     "detector_response(system, config) -> dict\n\n"
+     "Run coupled Random Ray detector solves. Raises RuntimeError on nonconvergence."},
+    {"green_matrix_read", (PyCFunction)mod_green_matrix_read, METH_VARARGS | METH_KEYWORDS,
+     "green_matrix_read(path, max_bytes=0) -> dict\n\nRead an ALEAGRN1 matrix. Zero selects the 2 GiB limit."},
+    {"green_matrix_write", (PyCFunction)mod_green_matrix_write, METH_VARARGS | METH_KEYWORDS,
+     "green_matrix_write(path, matrix) -> None\n\nSave the direct row and scattered samples in ALEAGRN1 format."},
+    {"green_matrix_fold", (PyCFunction)mod_green_matrix_fold, METH_VARARGS | METH_KEYWORDS,
+     "green_matrix_fold(matrix, density) -> dict\n\nFold [profile, region, group] emission densities in particles/cm^3/s.\n"
+     "Returns mean and standard_error arrays in counts/s for each profile and detector."},
     {"sample_source", (PyCFunction)mod_sample_source, METH_VARARGS | METH_KEYWORDS,
      "sample_source(source, histories=1, seed=1, history_offset=0) -> dict of NumPy arrays."},
     {"transport_run", (PyCFunction)mod_transport_run, METH_VARARGS | METH_KEYWORDS,

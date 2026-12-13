@@ -89,6 +89,10 @@ def main() -> None:
         json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
 
+    examples = sorted(
+        path for path in (root / "examples" / "python").iterdir()
+        if path.is_file() and path.suffix in {".py", ".ipynb"}
+    )
     output_dir.mkdir(parents=True, exist_ok=True)
     if sys.platform == "win32":
         archive = output_dir / f"{archive_root}.zip"
@@ -99,7 +103,7 @@ def main() -> None:
             for path in sorted((root / "LICENSES").glob("*")):
                 bundle.write(path, Path(archive_root) / "LICENSES" / path.name)
             bundle.write(root / "bindings" / "python" / "README.md", Path(archive_root) / "README.md")
-            for path in sorted((root / "examples" / "python").glob("*.py")):
+            for path in examples:
                 bundle.write(path, Path(archive_root) / "examples" / path.name)
     else:
         archive = output_dir / f"{archive_root}.tar.gz"
@@ -109,7 +113,7 @@ def main() -> None:
                 filter=include_archive_member,
             )
             bundle.add(root / "LICENSES", arcname=str(Path(archive_root) / "LICENSES"))
-            for path in sorted((root / "examples" / "python").glob("*.py")):
+            for path in examples:
                 bundle.add(path, arcname=str(Path(archive_root) / "examples" / path.name))
             bundle.add(
                 root / "bindings" / "python" / "README.md",

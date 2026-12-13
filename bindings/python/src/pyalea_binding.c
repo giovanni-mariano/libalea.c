@@ -1385,4 +1385,6 @@ static PyTypeObject PyAleaSystemType = {
 #include "_bind_void.c"
 #include "_bind_nucdata.c"
 #include "_bind_transport.c"
+#include "_bind_diagnostics.c"
+#include "_bind_green.c"
 #include "_bind_module.c"

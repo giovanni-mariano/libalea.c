@@ -171,21 +171,33 @@ with inner products over energy and direction.
 - $\langle\psi_{\gamma,d}^\dagger,P_{n\gamma}\psi_n\rangle$ attributes secondary
   gamma response to photon production locations.
 
-## Proposed Python workflow
+## Python workflow
 
-The following pseudocode illustrates the intended interface.
+To see where the detector is sensitive to emission, open the
+[spatial Green function notebook](../examples/python/05_plasma_green.ipynb)
+or view the [R–Z maps](tokamak_camera_green.png). Each map assumes isotropic
+emission uniform around the torus in each bin.
+
+For interactive testing, open the [camera notebook](../examples/python/04_camera_diagnostics.ipynb)
+and choose **Run All**. Move the plasma emission between the two halves
+of the torus, select a detector and compare a predicted change in response
+with a new forward solve. The [example plot](tokamak_camera_dashboard.png)
+shows the upper photon channel at 75% upper emission.
+
+For a script, start with the [runnable two-channel camera](../examples/python/03_random_ray_camera.py)
+and the [PyAlea interface](../bindings/python/README.md#random-ray-diagnostics).
+After generating the example matrix, evaluate the response to a unit
+fast neutron source in the upper half of the torus in a new process.
 
 ~~~python
-model = alea.load_mcnp("E-lite.i")
-plasma = PlasmaSource(mesh=plasma_mesh, spectrum=dt_spectrum)
-camera = NeutronCamera(apertures=channel_apertures, response=detector_response)
-solver = RandomRaySolver(model, materials=mgxs)
+import numpy as np
+import pyalea
 
-forward = solver.forward(plasma)
-adjoint = solver.adjoint(camera)
-G = solver.green_matrix(adjoint, plasma.mesh)
-contribution = solver.contributon(forward, adjoint)
-signal = G @ plasma.emission_rates
+matrix = pyalea.green_matrix_read("output/camera.grn")
+density = np.zeros_like(matrix["direct"][:1])  # one profile
+density[0, 1, 0] = 1.0 / matrix["volumes"][0, 1]
+result = pyalea.green_matrix_fold(matrix, density)
+print(result["mean"][0], result["standard_error"][0])
 ~~~
 
 Export response components, statistical uncertainties, species, group edges,
@@ -253,6 +265,9 @@ Use common group data to isolate transport error. Then proceed in this order.
 12. D033 [scores planes and circular patches](neutron_gamma_decisions.md#d033-score-planes-and-circular-patches)
     independently of region boundaries. Check both crossing directions
     against D030 and test sensitivity to cuts inside scattering regions.
+13. D034 exposes the coupled detector solve and Green matrix operations
+    in PyAlea. Compare the synthetic camera with the C regression before
+    extending the solver to automatic refinement and sensitivity studies.
 
 The continuous-energy comparison remains necessary to quantify errors from
 the energy groups and reaction data. Full-machine geometry support and
