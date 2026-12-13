@@ -201,3 +201,25 @@ resolution, weighting spectrum and angular order. Validate degree zero and
 signed higher moments against the same underlying reaction laws. The current
 solver bounds total outgoing scattering by removal, so address neutron
 multiplication explicitly before using production data with yields above one.
+
+## D015 Direct Green matrix rows for a circular aperture
+
+2026-12-13 · Implemented in phase 3
+
+Use [alea_direct_green_row](../include/alea_diagnostics.h) once per detector
+channel and measured energy bin. Direct quadrature samples disk area, direction
+cosine and azimuth. The aperture normal points into the scene. The weight
+includes $\mu\,dA\,d\Omega/(4\pi)$ once. Each reverse characteristic
+integrates attenuation within a cell as well as over preceding segments.
+Divide by the full emitting cell volume to obtain counts per emitted particle.
+Cells with a zero scoring volume still attenuate the incident radiation.
+
+The caller supplies total cross sections, group response, source volumes and
+the trace distance. The geometry must cover that distance with explicit
+cells. A finite cutoff limits which sources can contribute. Check convergence
+with aperture quadrature and trace distance for each diagnostic.
+
+The [analytic tests](../tests/integration/test_direct_green.c) cover a vacuum
+cone, a shielding slab, an off-axis source and self-attenuation. Increasing
+direction cosine bins from 8 to 128 reduced relative slab response error
+from 1.63e-4 to 6.36e-7. This row represents only the uncollided component.

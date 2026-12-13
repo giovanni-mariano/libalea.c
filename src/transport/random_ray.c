@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "random_ray_internal.h"
+#include "characteristic_geometry.h"
 #include "alea_raycast.h"
 #include "rng/alea_rng.h"
 #include <math.h>
@@ -38,18 +39,8 @@ static alea_error_t validate_model(alea_system_t* sys,
             if (!isfinite(scattering) || scattering > total * (1 + 1e-13))
                 return ALEA_ERR_INVALID_ARG;
         }
-        alea_cell_info_t cell;
-        if (alea_cell_get_info(sys, i, &cell) != 0) return ALEA_ERR_INVALID_STATE;
-        if (cell.universe_id != 0 || cell.fill_universe > 0 || cell.lat_type)
-            return ALEA_ERR_UNSUPPORTED;
     }
-    for (size_t i = 0; i < alea_surface_count(sys); ++i) {
-        alea_boundary_type_t boundary;
-        if (alea_surface_get(sys, i, NULL, NULL, NULL, NULL, &boundary) != 0)
-            return ALEA_ERR_INVALID_STATE;
-        if (boundary != ALEA_BOUNDARY_TRANSMISSIVE) return ALEA_ERR_UNSUPPORTED;
-    }
-    return ALEA_OK;
+    return alea_characteristic_validate_geometry(sys);
 }
 
 /* Two independent uniform points on a sphere generate the cosine incidence

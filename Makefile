@@ -250,6 +250,7 @@ NUCDATA_SRCS = \
 TRANSPORT_SRCS = \
 	$(TRANSPORT_DIR)/material_binding.c \
 	$(TRANSPORT_DIR)/fixed_source.c \
+	$(TRANSPORT_DIR)/diagnostics.c \
 	$(TRANSPORT_DIR)/random_ray.c \
 	$(TRANSPORT_DIR)/random_ray_iteration.c \
 	$(TRANSPORT_DIR)/adjoint.c \
@@ -923,6 +924,8 @@ else
 endif
 
 # Unit tests
+$(BIN_DIR)/tests/unit/test_aperture_quadrature$(EXEEXT): $(TRANSPORT_DIR)/aperture_quadrature.h
+
 $(BIN_DIR)/tests/unit/test_random_ray_basis$(EXEEXT): $(TRANSPORT_DIR)/random_ray_basis.h
 
 $(BIN_DIR)/tests/unit/test_characteristic$(EXEEXT) \
