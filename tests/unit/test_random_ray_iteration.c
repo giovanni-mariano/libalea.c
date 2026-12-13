@@ -194,4 +194,173 @@ TEST(random_ray_iteration_nonfinite_segment) {
               ALEA_ERR_OVERFLOW);
 }
 
+TEST(random_ray_coupled_tiny_prompt_with_self_scatter) {
+    const alea_rr_tracks_t tracks = {
+        .ray_count = 1, .offsets = (const uint64_t[]){0, 1},
+        .region_indices = (const size_t[]){0}, .lengths = (const double[]){2.0},
+        .weight = 2.5
+    };
+    const double prompt = 1e-24;
+    const alea_mg_material_t material = {
+        .total = (const double[]){1, 1}, .transfer = (const double[]){0.25, prompt, 0, 0.8}
+    };
+    alea_random_ray_problem_t problem = {
+        .region_count = 1, .n_groups = 2, .materials = &material, .source = (const double[]){1, 0}
+    };
+    const double excess[] = {prompt, 0};
+    double flux[2], final_source[2], volume, multiplication;
+    alea_random_ray_result_t result;
+    ASSERT_EQ(alea_rr_iterate_coupled(&tracks, &problem, 100, 1e-13, flux, &volume, &result,
+                                    NULL, final_source, excess, &multiplication, 1), ALEA_OK);
+    ASSERT(result.converged);
+    ASSERT(result.residual <= 1e-13);
+    const double path = -expm1(-2.0);
+    const double response = 1.0 - path / 2.0;
+    const double neutron = response / (1.0 - 0.25 * response);
+    const double photon = response * prompt * neutron / (1.0 - 0.8 * response);
+    ASSERT_NEAR(flux[0], neutron, 1e-13);
+    ASSERT_NEAR(flux[1] / photon, 1.0, 1e-13);
+    ASSERT_NEAR(final_source[0], neutron / response, 1e-13);
+    ASSERT_NEAR(final_source[1] / (photon / response), 1.0, 1e-13);
+    ASSERT_NEAR(volume, 5.0, 1e-15);
+    ASSERT_NEAR(multiplication / (prompt * neutron * volume), 1.0, 1e-13);
+    ASSERT_NEAR(result.emission + multiplication, result.absorption + result.leakage, 1e-12);
+
+    problem.adjoint = 1;
+    problem.source = (const double[]){0, 1};
+    ASSERT_EQ(alea_rr_iterate_coupled(&tracks, &problem, 100, 1e-13, flux, &volume, &result,
+                                    NULL, NULL, NULL, NULL, 1), ALEA_OK);
+    ASSERT(result.converged);
+    ASSERT(result.residual <= 1e-13);
+    ASSERT_NEAR(flux[0] / photon, 1.0, 1e-13);
+}
+
+TEST(random_ray_coupled_p1_transpose_and_detector_source) {
+    const alea_rr_tracks_t tracks = {
+        .ray_count = 2, .offsets = (const uint64_t[]){0, 1, 2},
+        .region_indices = (const size_t[]){0, 0}, .lengths = (const double[]){1, 3},
+        .weight = 0.5, .directions = (const double[]){1, 0, 0, -1, 0, 0}
+    };
+    const double isotropic_prompt = 0.3, anisotropic_prompt = 0.08, photon_scatter = 0.4;
+    const alea_mg_material_t material = {
+        .total = (const double[]){1, 1},
+        .transfer = (const double[]){0, isotropic_prompt, 0, photon_scatter,
+                                     0, anisotropic_prompt, 0, 0}
+    };
+    alea_random_ray_problem_t problem = {
+        .region_count = 1, .n_groups = 2, .order = 1, .materials = &material,
+        .source = (const double[]){1, 0}
+    };
+    double forward[2], adjoint[2], volume, final_source[8];
+    alea_random_ray_result_t result;
+
+    /* H maps the scalar and x-directed P1 source coefficients to moments.
+     * The unequal track lengths produce a nonzero off-diagonal entry. */
+    const double short_integral = exp(-1.0), long_integral = 2.0 + exp(-3.0);
+    const double h00 = (short_integral + long_integral) / 4.0;
+    const double h03 = sqrt(3.0) * (short_integral - long_integral) / 4.0;
+    const double photon_factor = 1.0 / (1.0 - photon_scatter * h00);
+    const double expected = (isotropic_prompt * h00 * h00 +
+                             anisotropic_prompt * h03 * h03) * photon_factor;
+    ASSERT_EQ(alea_rr_iterate_coupled(&tracks, &problem, 100, 1e-13, forward, &volume, &result,
+                                    NULL, final_source, NULL, NULL, 1), ALEA_OK);
+    ASSERT(result.converged);
+    ASSERT_NEAR(forward[1], expected, 1e-13);
+    ASSERT_NEAR(final_source[4], isotropic_prompt * h00 + photon_scatter * expected, 1e-13);
+    ASSERT_NEAR(final_source[7], anisotropic_prompt * h03, 1e-13);
+    const double forward_response = volume * forward[1];
+
+    problem.adjoint = 1;
+    problem.source = (const double[]){0, 1};
+    double multiplication = -1;
+    ASSERT_EQ(alea_rr_iterate_coupled(&tracks, &problem, 100, 1e-13, adjoint, &volume, &result,
+                                    NULL, final_source, NULL, &multiplication, 1), ALEA_OK);
+    ASSERT(result.converged);
+    ASSERT_NEAR(volume * adjoint[0], forward_response, 1e-13);
+    ASSERT_NEAR(final_source[3], anisotropic_prompt * h03 * photon_factor, 1e-13);
+    ASSERT(result.emission == 0 && result.absorption == 0 && result.leakage == 0);
+    ASSERT(multiplication == 0);
+
+    const double detector[] = {0, 0, 0, 0, 1, 0, 0, 0.2};
+    const double combined_p1 = detector[7] + photon_scatter * photon_factor * h03;
+    const double expected_source[] = {
+        isotropic_prompt * photon_factor, 0, 0, anisotropic_prompt * combined_p1,
+        photon_scatter * photon_factor, 0, 0, 0
+    };
+    ASSERT_EQ(alea_rr_iterate_coupled(&tracks, &problem, 100, 1e-13, adjoint, &volume, &result,
+                                    detector, final_source, NULL, NULL, 1), ALEA_OK);
+    ASSERT(result.converged);
+    ASSERT_NEAR(adjoint[0], h00 * expected_source[0] + h03 * expected_source[3], 1e-13);
+    ASSERT_NEAR(adjoint[1], h00 * expected_source[4], 1e-13);
+    for (size_t j = 0; j < 8; ++j)
+        ASSERT_NEAR(final_source[j], expected_source[j], 1e-13);
+}
+
+TEST(random_ray_coupled_iteration_limits_and_leakage) {
+    const alea_rr_tracks_t tracks = {
+        .ray_count = 1, .offsets = (const uint64_t[]){0, 1},
+        .region_indices = (const size_t[]){0}, .lengths = (const double[]){1}, .weight = 2
+    };
+    const double neutron_scatter = 0.4, photon_scatter = 0.65, prompt = 0.25;
+    const alea_mg_material_t material = {
+        .total = (const double[]){1, 1},
+        .transfer = (const double[]){neutron_scatter, prompt, 0, photon_scatter}
+    };
+    alea_random_ray_problem_t problem = {
+        .region_count = 1, .n_groups = 2, .materials = &material, .source = (const double[]){1, 0}
+    };
+    const double tolerance = 0.15;
+    const double response = exp(-1.0), escape = tracks.weight * (1.0 - response);
+    double flux[2], volume, final_source[] = {-1, -1};
+    alea_random_ray_result_t result;
+
+    ASSERT_EQ(alea_rr_iterate_coupled(&tracks, &problem, 1, tolerance, flux, &volume, &result,
+                                    NULL, final_source, NULL, NULL, 1), ALEA_OK);
+    ASSERT(!result.converged);
+    ASSERT_EQ(result.iterations, 1);
+    ASSERT_NEAR(result.residual, 1.0, 1e-15);
+    ASSERT_NEAR(flux[0], response, 1e-15);
+    ASSERT(flux[1] == 0);
+    ASSERT_NEAR(result.leakage, escape, 1e-15);
+    ASSERT(final_source[0] == -1 && final_source[1] == -1);
+
+    /* Neutrons settle in two iterations, photons in three. The second
+     * stage starts from the same frozen neutron field for both limits. */
+    const double neutron_source = 1.0 + neutron_scatter * response;
+    const double neutron = response * neutron_source;
+    const double photon_first = response * prompt * neutron;
+    const double photon_second_source = prompt * neutron + photon_scatter * photon_first;
+    const double photon_second = response * photon_second_source;
+    ASSERT_EQ(alea_rr_iterate_coupled(&tracks, &problem, 2, tolerance, flux, &volume, &result,
+                                    NULL, final_source, NULL, NULL, 1), ALEA_OK);
+    ASSERT(!result.converged);
+    ASSERT_EQ(result.iterations, 4);
+    ASSERT_NEAR(result.residual, (photon_second - photon_first) / photon_second, 1e-15);
+    ASSERT_NEAR(flux[0], neutron, 1e-15);
+    ASSERT_NEAR(flux[1], photon_second, 1e-15);
+    ASSERT_NEAR(result.leakage, escape * (neutron_source + photon_second_source), 1e-15);
+    ASSERT(final_source[0] == -1 && final_source[1] == -1);
+
+    const double photon_third_source = prompt * neutron + photon_scatter * photon_second;
+    ASSERT_EQ(alea_rr_iterate_coupled(&tracks, &problem, 3, tolerance, flux, &volume, &result,
+                                    NULL, final_source, NULL, NULL, 1), ALEA_OK);
+    ASSERT(result.converged);
+    ASSERT_EQ(result.iterations, 5);
+    ASSERT_NEAR(result.residual, (neutron - response) / neutron, 1e-15);
+    ASSERT_NEAR(flux[0], neutron, 1e-15);
+    ASSERT_NEAR(flux[1], response * photon_third_source, 1e-15);
+    ASSERT_NEAR(result.leakage, escape * (neutron_source + photon_third_source), 1e-15);
+    ASSERT_NEAR(final_source[0], 1.0 + neutron_scatter * flux[0], 1e-15);
+    ASSERT_NEAR(final_source[1], prompt * neutron + photon_scatter * flux[1], 1e-15);
+
+    problem.adjoint = 1;
+    problem.source = (const double[]){0, 1};
+    ASSERT_EQ(alea_rr_iterate_coupled(&tracks, &problem, 1, tolerance, flux, &volume, &result,
+                                    NULL, NULL, NULL, NULL, 1), ALEA_OK);
+    ASSERT(!result.converged);
+    ASSERT_EQ(result.iterations, 1);
+    ASSERT(flux[0] == 0);
+    ASSERT_NEAR(flux[1], response, 1e-15);
+}
+
 TEST_MAIN()

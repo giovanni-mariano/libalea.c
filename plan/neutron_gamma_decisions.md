@@ -436,3 +436,41 @@ checks the neutron and photon absorption sensitivities by centered differences.
 Run the fixtures with the corresponding data targets in tests/nucdata.
 These checks exercise a small sphere with coarse groups. Independent
 processing, convergence studies and tokamak channel benchmarks remain open.
+
+## D022 Solve coupled neutron and photon diagnostics in two stages
+
+2026-12-13 · Implemented in phase 5 · Builds on D019–D021
+
+[alea_mg_coupled_create](../include/alea_multigroup.h) copies the neutron,
+prompt photon and photoatomic blocks supplied for each material. A cell
+index maps to a material index or SIZE_MAX for vacuum. Matrices are shared
+by all cells of a material. Validate each block against its own production
+budget before packing the groups in neutron-first order. Reuse this check
+for the immutable model because a second tolerance check on the rounded
+sum can reject two valid blocks. Validate source values on every solve.
+Count prompt
+births before the photon energy cutoff, including photons lost below it.
+
+[alea_random_ray_coupled](../include/alea_random_ray.h) solves the neutron
+field first and uses its converged angular moments in the photon source.
+In adjoint mode solve photons first and transpose the same prompt transfer
+to drive the neutron importance. Both stages use the same chords. Applying
+the relative tolerance and iteration limit separately keeps a small photon
+signal from disappearing in the neutron convergence test. Check the
+convergence flag before using results. A stage without self-scattering
+needs one sweep regardless of the initial change in flux.
+
+[alea_detector_response_coupled](../include/alea_diagnostics.h) returns
+the forward aperture rate, direct and collided Green coefficients and the
+angular forward–adjoint product per cell and group. The collided row
+includes neutron-induced photon production. Fold both rows with source
+density and physical cell volume to recover the rate.
+
+The [integration checks](../tests/integration/test_coupled_transport.c)
+compare both directions with a manually assembled P1 model, reduce prompt
+production by 15 orders of magnitude, and test isotropic balance and
+reciprocity across a vacuum source and converting shell. The
+[nickel checks](../tests/nucdata/test_elastic_moments.c) use the public
+interface for both the rate and absorption perturbations. These tests
+cover one-way prompt coupling. Photonuclear feedback would invalidate the
+two-stage solve. An independent tokamak diagnostic benchmark remains open.

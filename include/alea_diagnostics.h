@@ -83,6 +83,29 @@ alea_error_t alea_detector_response_production(alea_system_t* sys,
     double* contribution, alea_detector_result_t* result,
     const double* excess, double* multiplication);
 
+/** Detector geometry, full cell volumes and counts per incident particle
+ * as in alea_direct_problem_t. response[N+P] lists neutron groups first.
+ */
+typedef struct {
+    alea_aperture_t aperture;
+    double max_distance;
+    const double* volumes;
+    const double* response;
+} alea_coupled_detector_t;
+
+/** Coupled forward aperture rate, adjoint Green row and contribution map.
+ * Uses the array conventions of alea_detector_response_production, with
+ * [region][N+P] layout and neutron groups first. The scattered row includes
+ * prompt photon production. As in alea_random_ray_coupled, the iteration
+ * limit applies per species. When either solve fails to converge, rate,
+ * multiplication and all three output arrays are cleared.
+ */
+alea_error_t alea_detector_response_coupled(alea_system_t* sys,
+    const alea_mg_coupled_t* model, const alea_coupled_detector_t* detector,
+    const double* source, const alea_random_ray_options_t* options, double* direct,
+    double* scattered, double* contribution, alea_detector_result_t* result,
+    double* multiplication);
+
 #ifdef __cplusplus
 }
 #endif

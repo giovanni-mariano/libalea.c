@@ -229,38 +229,31 @@ static void ni61_detector_check(const alea_nuc_nuclide_t* photoatomic) {
     double gamma[3*2*3], births[2];
     ASSERT_EQ(alea_nuc_mg_prompt_photon_material(grid, &photons, &nuc, &density,
         1, 2, 1, 128, 991, births, gamma), ALEA_OK);
-    double coupled[3*5*5] = {0};
-    for (int l = 0; l <= 2; ++l) {
-        for (int g = 0; g < 2; ++g) {
-            for (int h = 0; h < 2; ++h)
-                coupled[(l*5+g)*5+h] = matrix[(l*2+g)*2+h];
-            for (int h = 0; h < 3; ++h)
-                coupled[(l*5+g)*5+2+h] = gamma[(l*2+g)*3+h];
-        }
-    }
-    double attenuation[] = {total[0], total[1], 0.1, 0.2, 0.3};
-    double extra[] = {excess[0]+births[0], excess[1]+births[1], 0, 0, 0};
+    double photon_total[] = {0.1, 0.2, 0.3}, photon_transfer[27] = {0}, photon_excess[3] = {0};
     if (photoatomic) {
-        double photon_transfer[3*3*3];
         ASSERT_EQ(alea_nuc_mg_photon_material(&photons, &photoatomic, &density,
-            1, 2, 1, 8, 177, attenuation+2, photon_transfer, extra+2), ALEA_OK);
-        ASSERT(extra[2] > 0 && photon_transfer[1] > 0);
-        for (int l = 0; l <= 2; ++l)
-            for (int g = 0; g < 3; ++g)
-                for (int h = 0; h < 3; ++h)
-                    coupled[(l*5+2+g)*5+2+h] = photon_transfer[(l*3+g)*3+h];
+            1, 2, 1, 8, 177, photon_total, photon_transfer, photon_excess), ALEA_OK);
+        ASSERT(photon_excess[0] > 0 && photon_transfer[1] > 0);
     }
-    const alea_mg_material_t both = {attenuation, coupled};
-    alea_direct_problem_t gamma_detector = detector;
-    gamma_detector.n_groups = 5;
-    gamma_detector.materials = &both;
+    const alea_mg_coupled_material_t blocks = {
+        .neutron = data, .photon = {photon_total, photon_transfer},
+        .neutron_excess = excess, .photon_excess = photon_excess,
+        .prompt_production = births, .prompt_transfer = gamma
+    };
+    const size_t map = 0;
+    alea_mg_coupled_t* model = NULL;
+    ASSERT_EQ(alea_mg_coupled_create(2, 3, 2, &blocks, 1, &map, 1, &model), ALEA_OK);
     const double gamma_response[] = {0, 0, 0, 1, 0};
-    gamma_detector.response = gamma_response;
+    const alea_coupled_detector_t gamma_detector = {
+        .aperture = detector.aperture, .max_distance = detector.max_distance,
+        .volumes = &volume, .response = gamma_response
+    };
     const double fast_source[] = {1, 0, 0, 0, 0};
     double uncollided[5], collided[5], product[5];
-    ASSERT_EQ(alea_detector_response_production(sys, &gamma_detector, 2,
+    ASSERT_EQ(alea_detector_response_coupled(sys, model, &gamma_detector,
         fast_source, &options, uncollided, collided, product, &result,
-        extra, &multiplication), ALEA_OK);
+        &multiplication), ALEA_OK);
+    alea_mg_coupled_destroy(model);
     ASSERT(result.forward.converged && result.adjoint.converged);
     ASSERT_EQ(uncollided[0], 0);
     ASSERT(result.rate > 0 && product[0] > 0 && product[3] > 0);
@@ -271,17 +264,19 @@ static void ni61_detector_check(const alea_nuc_nuclide_t* photoatomic) {
         const double step = 1e-5;
         const double sensitivity[] = {product[0], product[3]};
         for (int i = 0; i < 2; ++i) {
-            int g = i == 0 ? 0 : 3;
-            double original = attenuation[g], rates[2];
+            double* attenuation = i == 0 ? &total[0] : &photon_total[1];
+            double original = *attenuation, rates[2];
             for (int j = 0; j < 2; ++j) {
-                attenuation[g] = original + (j ? step : -step);
-                ASSERT_EQ(alea_detector_response_production(sys, &gamma_detector, 2,
+                *attenuation = original + (j ? step : -step);
+                ASSERT_EQ(alea_mg_coupled_create(2, 3, 2, &blocks, 1, &map, 1, &model), ALEA_OK);
+                ASSERT_EQ(alea_detector_response_coupled(sys, model, &gamma_detector,
                     fast_source, &options, uncollided, collided, product, &result,
-                    extra, &multiplication), ALEA_OK);
+                    &multiplication), ALEA_OK);
+                alea_mg_coupled_destroy(model);
                 ASSERT(result.forward.converged && result.adjoint.converged);
                 rates[j] = result.rate;
             }
-            attenuation[g] = original;
+            *attenuation = original;
             ASSERT_NEAR(sensitivity[i], (rates[0]-rates[1])/(2*step), 1e-7*sensitivity[i]);
         }
     }

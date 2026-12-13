@@ -97,6 +97,25 @@ alea_error_t alea_random_ray_forward(alea_system_t* sys,
     const alea_random_ray_options_t* options, double* flux,
     alea_random_ray_result_t* result);
 
+/** Solve a coupled neutron and photon model with one sampled chord set.
+ * Input and output use [region][N+P], neutron groups first. With adjoint=0
+ * supply emission densities and receive scalar flux. With adjoint=1 supply
+ * response coefficients and receive angular mean importance. Use identical
+ * forward material data and chord options for both.
+ *
+ * Forward solves neutrons then photons. Adjoint reverses the order and
+ * transposes the forward production blocks. max_iterations and tolerance
+ * apply separately to each stage. The result reports the sum of iterations
+ * and the largest final stage residual. Check converged before using outputs.
+ * Rates follow alea_random_ray_multigroup_production, counting all prompt
+ * photons as births in addition to the two species' excess production.
+ * The multiplication output is required. All arrays must be disjoint.
+ */
+alea_error_t alea_random_ray_coupled(alea_system_t* sys, const alea_mg_coupled_t* model,
+    const double* source, int adjoint, const alea_random_ray_options_t* options,
+    double* flux, double* volumes, alea_random_ray_result_t* result,
+    double* multiplication);
+
 #ifdef __cplusplus
 }
 #endif

@@ -9,19 +9,31 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef struct {
+    size_t begin, end;
+} group_range_t;
+
+typedef struct {
+    size_t moments;
+    double* field;
+    double* source;
+    double* integrals;
+} iteration_fields_t;
+
 /* For each angular degree, apply the same energy transfer to all 2l+1
  * components. The real basis includes the Legendre reconstruction factor. */
 static void build_source(const alea_random_ray_problem_t* problem, size_t moments,
+                         group_range_t active, group_range_t inputs,
                          const double* field, const double* detector, double* source) {
     const size_t groups = problem->n_groups;
     for (size_t r = 0; r < problem->region_count; ++r) {
         const double* transfer = problem->materials[r].transfer;
-        for (size_t g = 0; g < groups; ++g) {
+        for (size_t g = active.begin; g < active.end; ++g) {
             double* out = source + (r*groups + g)*moments;
             memset(out, 0, moments * sizeof(double));
             if (!detector) out[0] = problem->source[r*groups + g];
             if (!transfer) continue;
-            for (size_t h = 0; h < groups; ++h) {
+            for (size_t h = inputs.begin; h < inputs.end; ++h) {
                 size_t entry = problem->adjoint ? g*groups + h : h*groups + g;
                 size_t base = (r*groups + h)*moments;
                 for (size_t l = 0; l <= problem->order; ++l) {
@@ -39,7 +51,8 @@ static void build_source(const alea_random_ray_problem_t* problem, size_t moment
 }
 
 static double sweep(const alea_rr_tracks_t* tracks, const alea_random_ray_problem_t* problem,
-                    size_t moments, const double* source, double* integrals) {
+                    size_t moments, group_range_t active,
+                    const double* source, double* integrals) {
     double basis[(ALEA_RANDOM_RAY_MAX_ORDER+1)*(ALEA_RANDOM_RAY_MAX_ORDER+1)];
     basis[0] = 1;
     double outgoing = 0;
@@ -49,7 +62,7 @@ static double sweep(const alea_rr_tracks_t* tracks, const alea_random_ray_proble
         if (problem->order)
             alea_rr_basis(tracks->directions + 3*ray, problem->order, basis);
         size_t begin = tracks->offsets[ray], end = tracks->offsets[ray+1];
-        for (size_t g = 0; g < problem->n_groups; ++g) {
+        for (size_t g = active.begin; g < active.end; ++g) {
             double incoming = 0;
             for (size_t k = 0; k < end - begin; ++k) {
                 size_t j = problem->adjoint ? end - 1 - k : begin + k;
@@ -70,20 +83,77 @@ static double sweep(const alea_rr_tracks_t* tracks, const alea_random_ray_proble
     return outgoing;
 }
 
-alea_error_t alea_rr_iterate_production(const alea_rr_tracks_t* tracks,
+static int has_scattering(const alea_random_ray_problem_t* problem, group_range_t active) {
+    for (size_t r = 0; r < problem->region_count; ++r) {
+        const double* transfer = problem->materials[r].transfer;
+        if (!transfer) continue;
+        for (size_t g = active.begin; g < active.end; ++g) {
+            for (size_t h = active.begin; h < active.end; ++h) {
+                if (transfer[g*problem->n_groups + h] > 0) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static alea_error_t iterate_stage(const alea_rr_tracks_t* tracks,
+    const alea_random_ray_problem_t* problem, size_t max_iterations, double tolerance,
+    group_range_t active, group_range_t inputs, const double* detector,
+    const double* volumes, const iteration_fields_t* work, alea_random_ray_result_t* report) {
+    const size_t moments = work->moments;
+    const size_t stride = problem->n_groups * moments;
+    const size_t first = active.begin * moments;
+    const size_t count = (active.end - active.begin) * moments;
+    const int scattering = has_scattering(problem, active);
+    for (size_t i = 0; i < max_iterations; ++i) {
+        if (alea_interrupted()) return ALEA_ERR_INTERRUPTED;
+        build_source(problem, moments, active, inputs, work->field, detector, work->source);
+        for (size_t r = 0; r < problem->region_count; ++r)
+            memset(work->integrals + r*stride + first, 0, count * sizeof(double));
+        double outgoing = sweep(tracks, problem, moments, active, work->source, work->integrals);
+        if (!isfinite(outgoing)) return ALEA_ERR_OVERFLOW;
+        if (!problem->adjoint) report->leakage = tracks->weight * outgoing;
+
+        double change = 0, scale = 0;
+        for (size_t r = 0; r < problem->region_count; ++r) {
+            size_t base = r*stride + first;
+            for (size_t j = base; j < base + count; ++j) {
+                double next = work->integrals[j] / volumes[r];
+                if (!isfinite(next)) return ALEA_ERR_OVERFLOW;
+                change = fmax(change, fabs(next - work->field[j]));
+                scale = fmax(scale, fabs(next));
+                work->field[j] = next;
+            }
+        }
+        report->iterations = i + 1;
+        report->residual = scale > 0 ? change / scale : 0;
+        if (!isfinite(report->residual)) return ALEA_ERR_OVERFLOW;
+        if (!scattering || report->residual <= tolerance) {
+            report->converged = 1;
+            break;
+        }
+    }
+    return ALEA_OK;
+}
+
+alea_error_t alea_rr_iterate_coupled(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t* problem, size_t max_iterations,
     double tolerance, double* flux, double* volumes, alea_random_ray_result_t* result,
-    const double* detector, double* final_source, const double* excess, double* multiplication) {
+    const double* detector, double* final_source, const double* excess,
+    double* multiplication, size_t neutron_groups) {
     const size_t groups = problem->n_groups;
     const size_t regions = problem->region_count;
     const size_t moments = (problem->order+1)*(problem->order+1);
+    if (neutron_groups && neutron_groups >= groups) return ALEA_ERR_INVALID_ARG;
     if (regions > SIZE_MAX / sizeof(double) / 3 / moments / groups)
         return ALEA_ERR_OVERFLOW;
     size_t entries = regions * groups * moments;
     double* field = calloc(3 * entries, sizeof(double));
     if (!field) return ALEA_ERR_OUT_OF_MEMORY;
-    double* source = field + entries;
-    double* integrals = source + entries;
+    const iteration_fields_t work = {
+        .moments = moments, .field = field, .source = field + entries,
+        .integrals = field + 2*entries
+    };
     alea_error_t error = ALEA_ERR_OVERFLOW;
     alea_random_ray_result_t report = {0};
 
@@ -92,45 +162,37 @@ alea_error_t alea_rr_iterate_production(const alea_rr_tracks_t* tracks,
     memset(volumes, 0, regions * sizeof(double));
     for (size_t j = 0; j < tracks->offsets[tracks->ray_count]; ++j)
         volumes[tracks->region_indices[j]] += tracks->lengths[j];
-    int scattering = 0;
     for (size_t r = 0; r < regions; ++r) {
         if (!isfinite(volumes[r])) goto done;
         if (volumes[r] <= 0) {
             error = ALEA_ERR_INVALID_STATE;
             goto done;
         }
-        const double* transfer = problem->materials[r].transfer;
-        if (transfer) {
-            for (size_t i = 0; i < groups*groups; ++i)
-                scattering |= transfer[i] > 0;
-        }
     }
 
-    for (size_t i = 0; i < max_iterations; ++i) {
-        if (alea_interrupted()) {
-            error = ALEA_ERR_INTERRUPTED;
-            goto done;
-        }
-        build_source(problem, moments, field, detector, source);
-        memset(integrals, 0, entries * sizeof(double));
-        double outgoing = sweep(tracks, problem, moments, source, integrals);
-        if (!isfinite(outgoing)) goto done;
-        if (!problem->adjoint) report.leakage = tracks->weight * outgoing;
-        double change = 0, scale = 0;
-        for (size_t j = 0; j < entries; ++j) {
-            double next = integrals[j] / volumes[j / (groups*moments)];
-            if (!isfinite(next)) goto done;
-            change = fmax(change, fabs(next - field[j]));
-            scale = fmax(scale, fabs(next));
-            field[j] = next;
-        }
-        report.iterations = i + 1;
-        report.residual = scale > 0 ? change / scale : 0;
-        if (!isfinite(report.residual)) goto done;
-        if (!scattering || report.residual <= tolerance) {
-            report.converged = 1;
-            break;
-        }
+    const group_range_t all = {0, groups};
+    group_range_t stages[2] = {all};
+    const size_t stage_count = neutron_groups ? 2 : 1;
+    if (neutron_groups) {
+        const size_t neutron_stage = problem->adjoint != 0;
+        stages[neutron_stage] = (group_range_t){0, neutron_groups};
+        stages[1 - neutron_stage] = (group_range_t){neutron_groups, groups};
+    }
+    for (size_t i = 0; i < stage_count; ++i) {
+        /* The first block has no upstream production. Keep all of its
+         * converged moments fixed in the packed field for the second block. */
+        group_range_t inputs = i == 0 ? stages[i] : all;
+        alea_random_ray_result_t stage = {0};
+        error = iterate_stage(tracks, problem, max_iterations, tolerance, stages[i], inputs,
+                              detector, volumes, &work, &stage);
+        if (error != ALEA_OK) goto done;
+        error = ALEA_ERR_OVERFLOW;
+        if (stage.iterations > SIZE_MAX - report.iterations) goto done;
+        report.iterations += stage.iterations;
+        report.residual = fmax(report.residual, stage.residual);
+        report.leakage += stage.leakage;
+        report.converged = stage.converged;
+        if (!stage.converged) break;
     }
 
     double multiplication_rate = 0;
@@ -159,13 +221,21 @@ alea_error_t alea_rr_iterate_production(const alea_rr_tracks_t* tracks,
     if (!isfinite(report.emission) || !isfinite(report.absorption) ||
         !isfinite(report.leakage) || !isfinite(multiplication_rate)) goto done;
     if (final_source && report.converged)
-        build_source(problem, moments, field, detector, final_source);
+        build_source(problem, moments, all, all, field, detector, final_source);
     *result = report;
     if (multiplication) *multiplication = multiplication_rate;
     error = ALEA_OK;
 done:
     free(field);
     return error;
+}
+
+alea_error_t alea_rr_iterate_production(const alea_rr_tracks_t* tracks,
+    const alea_random_ray_problem_t* problem, size_t max_iterations,
+    double tolerance, double* flux, double* volumes, alea_random_ray_result_t* result,
+    const double* detector, double* final_source, const double* excess, double* multiplication) {
+    return alea_rr_iterate_coupled(tracks, problem, max_iterations, tolerance,
+        flux, volumes, result, detector, final_source, excess, multiplication, 0);
 }
 
 alea_error_t alea_rr_iterate(const alea_rr_tracks_t* tracks,

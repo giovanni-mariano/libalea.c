@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "random_ray_internal.h"
+#include "coupled_internal.h"
 #include "characteristic_geometry.h"
 #include "alea_raycast.h"
 #include "rng/alea_rng.h"
@@ -12,7 +13,7 @@
 static const double pi = 3.14159265358979323846;
 
 static alea_error_t validate_model(alea_system_t* sys,
-    const alea_random_ray_problem_t* problem, const double* excess) {
+    const alea_random_ray_problem_t* problem, const double* excess, int materials_validated) {
     size_t groups = problem->n_groups;
     for (size_t i = 0; i < problem->region_count; ++i) {
         const alea_mg_material_t* material = &problem->materials[i];
@@ -22,6 +23,9 @@ static alea_error_t validate_model(alea_system_t* sys,
             size_t index = i*groups + g;
             double q = problem->source[index];
             if (!isfinite(q) || q < 0) return ALEA_ERR_INVALID_ARG;
+            /* The immutable coupled model already passed separate production
+             * budgets. Rechecking their rounded sum can reject valid rows. */
+            if (materials_validated) continue;
             double total = material->total ? material->total[g] : 0;
             if (!isfinite(total) || total < 0) return ALEA_ERR_INVALID_ARG;
             double extra = excess ? excess[index] : 0;
@@ -137,7 +141,7 @@ done:
 
 alea_error_t alea_rr_with_tracks(alea_system_t* sys,
     const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
-    const double* excess, alea_rr_solve_fn solve, void* context) {
+    const double* excess, int materials_validated, alea_rr_solve_fn solve, void* context) {
     size_t groups = problem->n_groups;
     if (!problem->materials || !problem->source) return ALEA_ERR_NULL_ARG;
     if (problem->order > ALEA_RANDOM_RAY_MAX_ORDER ||
@@ -153,7 +157,7 @@ alea_error_t alea_rr_with_tracks(alea_system_t* sys,
     for (int k = 0; k < 3; ++k)
         if (!isfinite(options->center[k])) return ALEA_ERR_INVALID_ARG;
     if (rays > SIZE_MAX / (7 * sizeof(double))) return ALEA_ERR_OVERFLOW;
-    alea_error_t error = validate_model(sys, problem, excess);
+    alea_error_t error = validate_model(sys, problem, excess, materials_validated);
     if (error != ALEA_OK) return error;
 
     double* origins = malloc(7 * rays * sizeof(double));
@@ -183,21 +187,22 @@ typedef struct {
     alea_random_ray_result_t* result;
     const double* excess;
     double* multiplication;
+    size_t neutron_groups;
 } rr_outputs_t;
 
 static alea_error_t solve_flux(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
     void* context) {
     rr_outputs_t* out = context;
-    return alea_rr_iterate_production(tracks, problem, options->max_iterations,
+    return alea_rr_iterate_coupled(tracks, problem, options->max_iterations,
         options->tolerance, out->flux, out->volumes, out->result, NULL, NULL,
-        out->excess, out->multiplication);
+        out->excess, out->multiplication, out->neutron_groups);
 }
 
 static alea_error_t solve_multigroup(alea_system_t* sys,
     const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
     double* flux, double* volumes, alea_random_ray_result_t* result,
-    const double* excess, double* multiplication) {
+    const double* excess, double* multiplication, size_t neutron_groups) {
     if (result) *result = (alea_random_ray_result_t){0};
     if (!sys || !problem || !options || !flux || !volumes || !result)
         return ALEA_ERR_NULL_ARG;
@@ -208,8 +213,9 @@ static alea_error_t solve_multigroup(alea_system_t* sys,
         groups > SIZE_MAX / sizeof(double) / groups) return ALEA_ERR_OVERFLOW;
     memset(flux, 0, count * groups * sizeof(*flux));
     memset(volumes, 0, count * sizeof(*volumes));
-    rr_outputs_t outputs = {flux, volumes, result, excess, multiplication};
-    alea_error_t error = alea_rr_with_tracks(sys, problem, options, excess, solve_flux, &outputs);
+    rr_outputs_t outputs = {flux, volumes, result, excess, multiplication, neutron_groups};
+    alea_error_t error = alea_rr_with_tracks(sys, problem, options, excess,
+        neutron_groups != 0, solve_flux, &outputs);
     if (error != ALEA_OK) {
         memset(flux, 0, count * groups * sizeof(*flux));
         memset(volumes, 0, count * sizeof(*volumes));
@@ -221,7 +227,7 @@ static alea_error_t solve_multigroup(alea_system_t* sys,
 alea_error_t alea_random_ray_multigroup(alea_system_t* sys,
     const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
     double* flux, double* volumes, alea_random_ray_result_t* result) {
-    return solve_multigroup(sys, problem, options, flux, volumes, result, NULL, NULL);
+    return solve_multigroup(sys, problem, options, flux, volumes, result, NULL, NULL, 0);
 }
 
 alea_error_t alea_random_ray_multigroup_production(alea_system_t* sys,
@@ -233,7 +239,23 @@ alea_error_t alea_random_ray_multigroup_production(alea_system_t* sys,
         if (result) *result = (alea_random_ray_result_t){0};
         return ALEA_ERR_NULL_ARG;
     }
-    return solve_multigroup(sys, problem, options, flux, volumes, result, excess, multiplication);
+    return solve_multigroup(sys, problem, options, flux, volumes, result, excess, multiplication, 0);
+}
+
+alea_error_t alea_random_ray_coupled(alea_system_t* sys, const alea_mg_coupled_t* model,
+    const double* source, int adjoint, const alea_random_ray_options_t* options,
+    double* flux, double* volumes, alea_random_ray_result_t* result,
+    double* multiplication) {
+    if (result) *result = (alea_random_ray_result_t){0};
+    if (multiplication) *multiplication = 0;
+    if (!model || !multiplication) return ALEA_ERR_NULL_ARG;
+    const alea_random_ray_problem_t problem = {
+        .region_count = model->region_count, .materials = model->regions,
+        .n_groups = model->neutron_groups + model->photon_groups,
+        .order = model->order, .source = source, .adjoint = adjoint
+    };
+    return solve_multigroup(sys, &problem, options, flux, volumes, result,
+        model->excess, multiplication, model->neutron_groups);
 }
 
 alea_error_t alea_random_ray_forward(alea_system_t* sys,

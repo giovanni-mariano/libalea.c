@@ -34,6 +34,33 @@ alea_error_t alea_mg_neutron_material_build(
     const double* number_densities, size_t nuclide_count,
     size_t groups, double* total, double* transfer);
 
+/** Forward neutron and photon diagonal blocks and prompt neutron-induced
+ * photon production, all in 1/cm. For N neutron and P photon groups use the
+ * same order L for every block. The diagonal inputs are total[G] and
+ * transfer[L+1][G][G] for G=N or P, with incoming group first. Optional
+ * neutron_excess[N] and photon_excess[P] default to zero. Provide both
+ * prompt_production[N] before cutoff and prompt_transfer[L+1][N][P], or
+ * neither to disable coupling. Use the same group edges and incident
+ * weighting across blocks. There is no photon-to-neutron feedback.
+ */
+typedef struct {
+    alea_mg_material_t neutron, photon;
+    const double *neutron_excess, *photon_excess;
+    const double *prompt_production, *prompt_transfer;
+} alea_mg_coupled_material_t;
+
+typedef struct alea_mg_coupled alea_mg_coupled_t;
+
+/** Copy and validate all blocks for repeated solves. Each region in cell
+ * index order selects one material by zero-based index, or SIZE_MAX for
+ * vacuum. Regions sharing an index share the copied transfer matrix.
+ * On success the caller owns *out and may release the input arrays.
+ * On failure *out is NULL. Destroying a NULL model is safe. */
+alea_error_t alea_mg_coupled_create(size_t neutron_groups, size_t photon_groups,
+    size_t order, const alea_mg_coupled_material_t* materials, size_t material_count,
+    const size_t* region_material, size_t region_count, alea_mg_coupled_t** out);
+void alea_mg_coupled_destroy(alea_mg_coupled_t* model);
+
 #ifdef __cplusplus
 }
 #endif
