@@ -224,10 +224,14 @@ Use common group data to isolate transport error. Then proceed in this order.
 6. D026c.1 limits each sampled chord to its physical length and parallelizes
    chord generation and track assembly. General raycasting optimization
    (D026c.2) proceeds independently of this sequence.
-7. D026d should reduce chord sampling cost at a fixed detector precision.
-   Compare against independent uniform chord sets and preserve reciprocity.
-8. D027 will reuse forward fields and tracks for multiple detector channels
-   and measured energy bins.
+7. D026d tests [optional focused sampling](../include/alea_multigroup.h).
+   Mix global chords with full-length chords that intersect a selected sphere.
+   Compare detector precision and elapsed time against independent uniform sets.
+   Check forward–adjoint reciprocity with the same weighted tracks.
+8. D027 shares tracks and the forward solution across detector channels and
+   measured energy bins. Select forward, adjoint or combined mode in the
+   [C detector API](../include/alea_diagnostics.h). The adjoint mode builds
+   Green rows without a plasma profile.
 
 The continuous-energy comparison remains necessary to quantify errors from
 the energy groups and reaction data. Full-machine geometry support and

@@ -54,9 +54,99 @@ static alea_error_t validate_model(alea_system_t* sys,
 }
 
 typedef struct {
+    size_t uniform_count;
+    double center[3], radius; /* relative to the outer center, in outer radii */
+    double hit_multiplier, miss_multiplier;
+} chord_focus_t;
+
+typedef struct {
     const alea_random_ray_options_t* options;
     double *origins, *directions, *lengths;
+    const chord_focus_t* focus;
+    double* multipliers;
 } chord_samples_t;
+
+static alea_error_t prepare_chord_focus(const alea_mg_ray_focus_t* model_focus,
+    const alea_random_ray_options_t* options, chord_focus_t* focus) {
+    const size_t count = options->ray_count;
+    const double radius = options->radius;
+    long double center[3];
+    for (size_t axis = 0; axis < 3; ++axis)
+        center[axis] = (long double)model_focus->center[axis] - options->center[axis];
+    const long double distance = hypotl(hypotl(center[0], center[1]), center[2]);
+    if (count < 2 || !(distance <= (long double)radius - model_focus->radius))
+        return ALEA_ERR_INVALID_ARG;
+
+    const double relative_radius = model_focus->radius / radius;
+    const double area_ratio = relative_radius * relative_radius;
+    if (!(area_ratio > 0)) return ALEA_ERR_INVALID_ARG;
+    if (!(pi * radius * radius / count > 0)) return ALEA_ERR_OVERFLOW;
+
+    size_t targeted = (size_t)(count * model_focus->fraction);
+    if (targeted == 0) targeted = 1;
+    if (targeted >= count) targeted = count - 1;
+    const size_t uniform = count - targeted;
+    const double uniform_share = (double)uniform / count, target_share = (double)targeted / count;
+    *focus = (chord_focus_t){
+        .uniform_count = uniform,
+        .center = {center[0]/radius, center[1]/radius, center[2]/radius},
+        .radius = relative_radius,
+        /* Algebraically 1 / (uniform_share + target_share / area_ratio)
+         * without forming the potentially unrepresentable reciprocal. */
+        .hit_multiplier = area_ratio / (uniform_share * area_ratio + target_share),
+        .miss_multiplier = 1 / uniform_share
+    };
+    if (!(focus->hit_multiplier > 0) || !isfinite(focus->hit_multiplier) ||
+        !isfinite(focus->miss_multiplier))
+        return ALEA_ERR_OVERFLOW;
+    return ALEA_OK;
+}
+
+/* Find the perpendicular displacement from the origin to an oriented line.
+ * The division accounts for rounding in the normalized direction. */
+static double chord_impact(const double point[3], const double direction[3], double offset[3]) {
+    const double squared_norm = direction[0]*direction[0] +
+                                direction[1]*direction[1] + direction[2]*direction[2];
+    const double along = (point[0]*direction[0] + point[1]*direction[1] +
+                          point[2]*direction[2]) / squared_norm;
+    for (size_t axis = 0; axis < 3; ++axis)
+        offset[axis] = fma(-along, direction[axis], point[axis]);
+    return hypot(hypot(offset[0], offset[1]), offset[2]);
+}
+
+static int focus_chord(const chord_samples_t* samples, size_t ray, double points[2][3]) {
+    const chord_focus_t* focus = samples->focus;
+    const double* direction = samples->directions + 3*ray;
+    double point[3], offset[3];
+    if (ray < focus->uniform_count) {
+        for (size_t axis = 0; axis < 3; ++axis) point[axis] = points[0][axis] - focus->center[axis];
+        const double impact = chord_impact(point, direction, offset);
+        samples->multipliers[ray] = impact <= focus->radius
+            ? focus->hit_multiplier : focus->miss_multiplier;
+        return 0;
+    }
+
+    /* Work in outer radii around the outer center. The sampled midpoint is
+     * on the focus chord, and the intersections are symmetric about the
+     * point of closest approach to the outer center. */
+    for (size_t axis = 0; axis < 3; ++axis) {
+        const double midpoint = (points[0][axis] + points[1][axis]) * 0.5;
+        point[axis] = fma(focus->radius, midpoint, focus->center[axis]);
+    }
+    const double impact = chord_impact(point, direction, offset);
+    if (!(impact < 1)) return -1;
+    const double half = sqrt((1 - impact) * (1 + impact));
+    const alea_random_ray_options_t* options = samples->options;
+    double* origin = samples->origins + 3*ray;
+    for (size_t axis = 0; axis < 3; ++axis) {
+        const double entry = fma(-half, direction[axis], offset[axis]);
+        origin[axis] = fma(options->radius, entry, options->center[axis]);
+        if (!isfinite(origin[axis])) return -1;
+    }
+    samples->lengths[ray] = 2 * options->radius * half;
+    samples->multipliers[ray] = focus->hit_multiplier;
+    return 0;
+}
 
 /* Two independent uniform points on a sphere generate the cosine incidence
  * law: mu^2 = (1 - dot(n_start, n_end))/2 is uniform. */
@@ -88,6 +178,7 @@ static int sample_chords(void* opaque, size_t worker, size_t begin, size_t end) 
         if (!(norm > 0)) return -1;
         samples->lengths[i] = options->radius * norm;
         for (int k = 0; k < 3; ++k) direction[k] /= norm;
+        if (samples->focus && focus_chord(samples, i, points) != 0) return -1;
     }
     return 0;
 }
@@ -276,7 +367,8 @@ static alea_error_t solve_tracks(alea_system_t* sys, alea_raycast_batch_result_t
     const alea_rr_tracks_t tracks = {
         .ray_count = options->ray_count, .offsets = offsets, .directions = samples->directions,
         .region_indices = segments.indices, .lengths = segments.lengths,
-        .weight = pi * options->radius * options->radius / options->ray_count
+        .weight = pi * options->radius * options->radius / options->ray_count,
+        .multipliers = samples->multipliers
     };
     if (error == ALEA_OK) error = solve(&tracks, problem, options, context);
     free_chord_segments(&segments);
@@ -301,14 +393,24 @@ alea_error_t alea_rr_with_tracks(alea_system_t* sys,
         return ALEA_ERR_INVALID_ARG;
     for (int k = 0; k < 3; ++k)
         if (!isfinite(options->center[k])) return ALEA_ERR_INVALID_ARG;
-    if (rays > SIZE_MAX / (7 * sizeof(double)) || rays >= SIZE_MAX / sizeof(uint64_t))
+    const bool focused = model && model->ray_focus.radius > 0;
+    const size_t values_per_ray = focused ? 8 : 7;
+    if (rays > SIZE_MAX / (values_per_ray * sizeof(double)) || rays >= SIZE_MAX / sizeof(uint64_t))
         return ALEA_ERR_OVERFLOW;
+    chord_focus_t focus;
+    if (focused) {
+        alea_error_t error = prepare_chord_focus(&model->ray_focus, options, &focus);
+        if (error != ALEA_OK) return error;
+    }
     alea_error_t error = validate_model(sys, problem, excess, model != NULL);
     if (error != ALEA_OK) return error;
 
-    double* origins = malloc(7 * rays * sizeof(double));
+    double* origins = malloc(values_per_ray * rays * sizeof(double));
     if (!origins) return ALEA_ERR_OUT_OF_MEMORY;
-    chord_samples_t samples = {options, origins, origins + 3*rays, origins + 6*rays};
+    chord_samples_t samples = {
+        .options = options, .origins = origins, .directions = origins + 3*rays, .lengths = origins + 6*rays,
+        .focus = focused ? &focus : NULL, .multipliers = focused ? origins + 7*rays : NULL
+    };
     alea_raycast_batch_result_t* batch = alea_raycast_batch_result_create();
     const size_t workers = alea_parallel_effective_workers(rays, chord_grain, 0);
     if (!batch) error = ALEA_ERR_OUT_OF_MEMORY;

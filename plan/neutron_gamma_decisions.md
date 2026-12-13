@@ -894,3 +894,197 @@ To reproduce, use a single sphere centered at (1, 2, 3) cm, radius 1 cm,
 seed 1234 and 131,071 chords. Ray 92070 (zero-based) traverses an unexpected
 exterior interval. Investigate separately in the raycasting module. Keep
 the Random Ray coverage check strict.
+
+## D026d Focus Random Ray sampling on a diagnostic region
+
+2026-12-13 · Optional importance sampling for coupled neutron and photon solves
+
+Keep uniform sampling as the default. Configure a focus sphere on the
+coupled model before using it. Provide global coordinates and radius in cm
+and allocate a fraction of each independent set to lines crossing the sphere.
+The original solver options and the physical vacuum boundary stay unchanged.
+Use the same model and seed for a forward–adjoint pair. Synchronize changes
+to the model with all solves.
+
+For example, the synthetic camera uses the following parameters.
+
+```c
+const double center[3] = {5.3, 0, 0};
+alea_error_t status = alea_mg_coupled_set_ray_focus(model, center, 1.6, 0.8);
+```
+
+Check the return code before solving. Restore the original sampler with
+`alea_mg_coupled_set_ray_focus(model, NULL, 0, 0)`.
+
+### Sampling law
+
+Let the physical sphere have radius R and the contained focus sphere
+radius r. Of N chords, draw K using the focus sphere and N − K globally.
+Use the actual fraction f = K/N after rounding and retaining at least one
+draw in each group. Extend each focused line to the outer sphere in both
+directions. This preserves incoming radiation from the plasma and the
+physical path through the entire model.
+
+For each direction, a uniform global line has a uniformly distributed
+impact point on a disk of area πR². The focused proposal restricts that
+point to a disk of area πr². Use the inverse mixture density relative to
+the global law for **every** chord, including global draws crossing the
+focus. With H = 1 for a line crossing the focus and 0 otherwise, the
+projected area represented by the chord is
+
+```text
+(πR² / N) / (1 − f + H f R²/r²).
+```
+
+Apply this weight once to the track integrals, sampled volumes, leakage
+and paired products. Attenuation still uses geometric lengths. The
+mixture preserves linear integrals in expectation. Region averages are
+ratios of sampled quantities, so finite-set bias remains possible.
+Estimate uncertainty across independent sets. A small global allocation
+can reduce accuracy away from the focus or miss regions entirely.
+
+### Two-channel camera benchmark
+
+The 1.6 cm sphere centered at (5.3, 0, 0) cm covers both views across the
+panel and collimator. The acceptance cone bounds the greatest transverse
+distance to a visible point. The squared distance to the chosen center is
+convex along x, so the [test](../tests/integration/test_tokamak_camera.c)
+checks both ends of the metal block. This choice is specific to the
+single-collision camera.
+
+[Focused results](tokamak_camera_focus.csv) · [Uniform results](tokamak_camera_local.csv) · [Comparison](tokamak_camera_focus.png)
+
+Use the D026c mesh and aperture weights for both series. Uniform sampling
+uses 48 sets of 1,048,576 chords (seeds 9201–9248). Focused sampling uses
+32 sets of 131,072 chords (seeds 9401–9432), each with 104,857 targeted
+and 26,215 global draws. The table gives counts per million source neutrons
+with one standard error across sets. The reference is the independent
+four-million-history integral evaluated on the same spatial mesh.
+
+| Signal | Reference | Uniform | Focused | Focused relative SE |
+|---|---:|---:|---:|---:|
+| Upper slow neutron | 0.58503 | 0.58157 ± 0.00518 | 0.58637 ± 0.00404 | 0.69% |
+| Upper photon | 1.18411 | 1.17706 ± 0.01010 | 1.18624 ± 0.00793 | 0.67% |
+| Lower slow neutron | 0.50720 | 0.50235 ± 0.00409 | 0.51035 ± 0.00279 | 0.55% |
+| Lower photon | 1.02761 | 1.01760 ± 0.00805 | 1.03367 ± 0.00545 | 0.53% |
+
+All four focused means are within 1.1 combined standard errors of the
+mesh reference. Both series met the 1% relative sampling target. The
+focused series used 4,194,304 chords versus 50,331,648 globally sampled
+chords. The same eight-worker machine with GCC `-O3` took 50.8 s and
+110.5 s respectively for the two sets of forward solves and detector
+folds, excluding geometry setup, aperture integration and the independent
+reference. This single timing comparison gives a 2.18× speedup. Focused
+chords more often traverse finely subdivided material, so each costs more.
+The spatial averaging error from D026c remains. The four response bins
+share chords and are correlated.
+
+To repeat the study, run from the project root. The plotting script reads
+the saved CSV files. Each FOCUS line in the test log contains the seed and
+the four rates in table order.
+
+```sh
+make bin/tests/integration/test_tokamak_camera
+ALEA_CAMERA_LOCAL=focused ALEA_HIER_MEMORY_RESERVE_MB=96 bin/tests/integration/test_tokamak_camera camera_local_refinement
+python3 tests/reference/plot_camera_focus.py
+```
+
+## D027 Share tracks across detector tallies and select the solve direction
+
+2026-12-13 · Coupled Random Ray detector modes
+
+Use [alea_detector_response_many](../include/alea_diagnostics.h) for one
+or more detector responses on the same model and chord set. A tally pairs
+one aperture with one response vector. Repeat an aperture with different
+response vectors for separate measured energy bins. All tallies use the
+same focus settings, group data and source region ordering.
+
+| Mode | Plasma source | Forward solves | Adjoint solves | Requested results |
+|---|---|---:|---:|---|
+| ALEA_RR_FORWARD | Required | 1 | 0 | Detector rates |
+| ALEA_RR_ADJOINT | Omitted | 0 | One per tally | Direct and scattered Green rows |
+| ALEA_RR_COMBINED | Required | 1 | One per tally | Rates, Green rows and optional contribution maps |
+
+For flux alone without detectors, continue to use `alea_random_ray_coupled`.
+The detector API returns response coefficients for an aperture. A
+volumetric importance source in the flux API has a different normalization.
+
+### Reuse Green rows for several plasma profiles
+
+Allocate one report per tally and two arrays of
+`tally_count * region_count * group_count` doubles. The neutron groups
+precede the photon groups. Supply physical clipped volumes for the potential
+emission regions, including portions outside the aperture view. Zero volume
+excludes a source column. Passive regions still participate in transport.
+
+```c
+alea_error_t status = alea_detector_response_many(
+    sys, model, ALEA_RR_ADJOINT, detectors, tally_count, NULL, &options,
+    direct, scattered, NULL, reports, NULL);
+```
+
+Check for ALEA_OK and convergence of every requested solve. An iteration
+limit returns ALEA_OK with an unconverged report. A runtime failure or
+iteration limit clears all rates and row and map data for the batch.
+Discard outputs on any input validation error. A skipped direction has
+no iterations. The adjoint call has no rate until a source
+is specified. For tally t, region r and group g, use the index
+`i = (t * region_count + r) * group_count + g`. Multiply
+`direct[i] + scattered[i]` in counts per emitted particle by the source
+density in particles/(cm³ s) and the region volume in cm³, then sum over
+regions and groups. For region-integrated emission, multiply by that
+emission directly. Reuse these coefficients while the geometry, material
+data, detector response and source basis remain fixed.
+
+To score detector rates from a given source density, request only the
+forward solve.
+
+```c
+status = alea_detector_response_many(
+    sys, model, ALEA_RR_FORWARD, detectors, tally_count, source, &options,
+    NULL, NULL, NULL, reports, NULL);
+```
+
+For an absorption sensitivity map, use combined mode with a third array
+of the same size. A NULL contribution array skips the paired product.
+Each map depends on the specified source. A source attribution obtained
+by folding a Green row has a different meaning.
+
+```c
+status = alea_detector_response_many(
+    sys, model, ALEA_RR_COMBINED, detectors, tally_count, source, &options,
+    direct, scattered, contribution, reports, &multiplication);
+```
+
+The tallies share the same sampled chords and therefore can have correlated
+errors. For uncertainty in a sum or difference, form that quantity within
+each independent chord set before estimating its standard error.
+
+### Verification on the synthetic camera
+
+The [camera regression](../tests/integration/test_tokamak_camera.c) obtains
+four source-free rows on focused tracks, then folds the same rows against
+two different profiles. The upper half of the plasma emits 100% and 25%
+of the source respectively. Each folded rate agrees with the corresponding
+forward-only aperture signal within a relative tolerance of 1e-10. The
+forward-only calls omit the physical volumes because the source already
+specifies emission density.
+
+A separate instrumented comparison used 32,768 chords, seed 9001 and
+the original aperture quadrature in both uniform and focused sampling.
+Each requested output matched its value from four individual combined
+calls to the pre-D027 API, including the contribution arrays. The counters
+below measure solves per independent chord set.
+
+| Four responses | Track builds | Forward | Adjoint | Paired sweeps |
+|---|---:|---:|---:|---:|
+| Four individual combined calls | 4 | 4 | 4 | 4 |
+| Forward only | 1 | 1 | 0 | 0 |
+| Adjoint only | 1 | 0 | 4 | 0 |
+| Combined without maps | 1 | 1 | 4 | 0 |
+| Combined with maps | 1 | 1 | 4 | 4 |
+
+Each tally still traces its own aperture quadrature. Sharing these aperture
+paths between energy bins is a separate optimization. The C interface
+returns arrays in memory. The Python workflow and persistent matrix format
+remain future work.

@@ -18,7 +18,7 @@ static const alea_random_ray_options_t sphere = {
 
 /* Split the converting half-sphere at x=1 in CSG, with a planar mesh,
  * or with a box that covers the entire converter. */
-static void solve_slabs(int overlay, observables_t* out) {
+static void solve_slabs(int overlay, bool focused, double perturbation, observables_t* out) {
     alea_system_t* sys = alea_create();
     ASSERT(sys);
     int outer = alea_sphere_surface(sys, 1, 0, 0, 0, 2);
@@ -40,7 +40,7 @@ static void solve_slabs(int overlay, observables_t* out) {
         ASSERT_EQ(alea_add_cell(sys, 19, cap, mat, -1, 0), 2);
     }
     const alea_mg_coupled_material_t blocks = {
-        .neutron = {(double[]){.8}, (double[]){.25,.04}},
+        .neutron = {(double[]){.8 + perturbation}, (double[]){.25,.04}},
         .photon = {(double[]){.6}, (double[]){.19,-.03}},
         .prompt_production = (double[]){.75}, .prompt_transfer = (double[]){.7,.15}
     };
@@ -65,6 +65,10 @@ static void solve_slabs(int overlay, observables_t* out) {
         ASSERT_EQ(alea_mg_coupled_create(1, 1, 1, &blocks, 1, map, 3, &model), ALEA_OK);
     }
     ASSERT_EQ(alea_mg_coupled_region_count(model), bins);
+    if (focused) {
+        const double center[] = {1.1,.1,-.15};
+        ASSERT_EQ(alea_mg_coupled_set_ray_focus(model, center, .45, .55), ALEA_OK);
+    }
     const double source[] = {1,0, .2,.3, .7,0}, importance[] = {0,.1, 0,1, 0,.3};
     alea_random_ray_result_t report;
     double v[bins], mult;
@@ -104,10 +108,10 @@ static void solve_slabs(int overlay, observables_t* out) {
 
 TEST(source_mesh_matches_explicit_slabs) {
     observables_t x, y;
-    solve_slabs(0, &x);
+    solve_slabs(0, false, 0, &x);
     if (alea_test_current_failed) return;
     for (int overlay = 1; overlay <= 2; ++overlay) {
-        solve_slabs(overlay, &y);
+        solve_slabs(overlay, false, 0, &y);
         if (alea_test_current_failed) return;
         ASSERT_NEAR(x.rate, y.rate, 1e-13);
         ASSERT_NEAR(x.multiplication, y.multiplication, 1e-10);
@@ -121,6 +125,19 @@ TEST(source_mesh_matches_explicit_slabs) {
             ASSERT_NEAR(x.product[i], y.product[i], 1e-13);
         }
     }
+}
+
+TEST(focused_p1_solve_preserves_reciprocity_green_fold_and_absorption_derivative) {
+    observables_t focused, lower, upper;
+    solve_slabs(2, true, 0, &focused);
+    if (alea_test_current_failed) return;
+    const double step = 1e-4;
+    solve_slabs(2, true, -step, &lower);
+    if (alea_test_current_failed) return;
+    solve_slabs(2, true, step, &upper);
+    if (alea_test_current_failed) return;
+    /* The two converter bins share the perturbed neutron material. */
+    ASSERT_NEAR((lower.rate - upper.rate)/(2*step), focused.product[2] + focused.product[4], 1e-10);
 }
 
 TEST(source_mesh_rejects_missed_bins_and_wrong_cell_count) {
@@ -377,6 +394,224 @@ TEST(refinement_box_requires_covered_and_sampled_regions) {
         alea_mg_coupled_destroy(model);
     }
     alea_destroy(sys);
+}
+
+enum { tally_count = 3, tally_size = 4, batch_size = tally_count*tally_size };
+typedef struct {
+    alea_system_t* sys;
+    alea_mg_coupled_t* model;
+    alea_coupled_detector_t detectors[tally_count];
+} many_fixture_t;
+
+static const double many_source[tally_size] = {1,.15,.4,.2};
+
+static void setup_many(many_fixture_t* fixture) {
+    alea_system_t* sys = fixture->sys = alea_create();
+    ASSERT(sys);
+    const int outer = alea_sphere_surface(sys, 1, 0, 0, 0, 2.25);
+    const int plane = alea_plane_surface(sys, 2, 1, 0, 0, 0);
+    const int mat = alea_add_material(sys, 1);
+    ASSERT(outer >= 0 && plane >= 0 && mat >= 0);
+    const alea_node_id_t inside = alea_halfspace(sys, outer, -1);
+    const alea_node_id_t left = alea_intersection(sys, inside, alea_halfspace(sys, plane, -1));
+    const alea_node_id_t right = alea_intersection(sys, inside, alea_halfspace(sys, plane, 1));
+    ASSERT_EQ(alea_add_cell(sys, 71, left, mat, -1, 0), 0);
+    ASSERT_EQ(alea_add_cell(sys, 33, right, mat, -1, 0), 1);
+
+    const alea_mg_coupled_material_t blocks = {
+        .neutron = {(double[]){.8}, (double[]){.25,.04}},
+        .photon = {(double[]){.6}, (double[]){.19,-.03}},
+        .prompt_production = (double[]){.75}, .prompt_transfer = (double[]){.7,.15}
+    };
+    const size_t map[] = {0,0};
+    ASSERT_EQ(alea_mg_coupled_create(1, 1, 1, &blocks, 1, map, 2, &fixture->model), ALEA_OK);
+    ASSERT_EQ(alea_mg_coupled_set_ray_focus(fixture->model, (double[]){.6,.12,.05}, .55, .55), ALEA_OK);
+
+    static const double volumes[] = {16*3.14159265358979323846/3, 16*3.14159265358979323846/3};
+    static const double neutron[] = {1,0}, photon[] = {0,1};
+    fixture->detectors[0] = (alea_coupled_detector_t){
+        .aperture = {{-1.3,0,.1}, {1,0,0}, .12,.98,2,4,4,4},
+        .max_distance = 2.95, .volumes = volumes, .response = neutron
+    };
+    fixture->detectors[1] = (alea_coupled_detector_t){
+        .aperture = {{1.3,.1,0}, {-1,0,0}, .1,.97,2,4,4,4},
+        .max_distance = 2.8, .volumes = volumes, .response = photon
+    };
+    fixture->detectors[2] = fixture->detectors[0];
+}
+
+static void assert_same_report(const alea_random_ray_result_t* expected,
+    const alea_random_ray_result_t* actual) {
+    ASSERT_EQ(actual->converged, expected->converged);
+    ASSERT_EQ(actual->iterations, expected->iterations);
+    ASSERT(actual->residual == expected->residual && actual->emission == expected->emission &&
+           actual->absorption == expected->absorption && actual->leakage == expected->leakage);
+}
+
+TEST(detector_many_modes_match_single_focused_p1_tallies) {
+    many_fixture_t fixture = {0};
+    setup_many(&fixture);
+    if (alea_test_current_failed) return;
+    alea_detector_result_t expected[tally_count], actual[tally_count];
+    double direct[batch_size], scattered[batch_size], product[batch_size], mult;
+    double want_direct[batch_size], want_scattered[batch_size], want_product[batch_size], want_mult = 0;
+    for (size_t i = 0; i < tally_count; ++i) {
+        const size_t offset = tally_size*i;
+        ASSERT_EQ(alea_detector_response_coupled(fixture.sys, fixture.model, &fixture.detectors[i],
+            many_source, &sphere, want_direct+offset, want_scattered+offset, want_product+offset,
+            &expected[i], &mult), ALEA_OK);
+        ASSERT(expected[i].forward.converged && expected[i].adjoint.converged && expected[i].rate > 0);
+        if (i == 0) want_mult = mult;
+        ASSERT(mult == want_mult && mult > 0);
+    }
+
+    for (int mode = ALEA_RR_FORWARD; mode <= ALEA_RR_COMBINED; ++mode) {
+        const bool forward = mode != ALEA_RR_ADJOINT, green = mode != ALEA_RR_FORWARD;
+        alea_coupled_detector_t detectors[tally_count];
+        memcpy(detectors, fixture.detectors, sizeof(detectors));
+        if (!green) for (size_t i = 0; i < tally_count; ++i) detectors[i].volumes = NULL;
+        ASSERT_EQ(alea_detector_response_many(fixture.sys, fixture.model, mode, detectors, tally_count,
+            forward ? many_source : NULL, &sphere, green ? direct : NULL, green ? scattered : NULL,
+            mode == ALEA_RR_COMBINED ? product : NULL, actual, &mult), ALEA_OK);
+        ASSERT(mult == (forward ? want_mult : 0));
+        const alea_random_ray_result_t absent = {0};
+        for (size_t i = 0; i < tally_count; ++i) {
+            assert_same_report(forward ? &expected[i].forward : &absent, &actual[i].forward);
+            if (alea_test_current_failed) return;
+            assert_same_report(green ? &expected[i].adjoint : &absent, &actual[i].adjoint);
+            if (alea_test_current_failed) return;
+            ASSERT(actual[i].rate == (forward ? expected[i].rate : 0));
+            if (!green) continue;
+            double folded = 0;
+            for (size_t j = 0; j < tally_size; ++j) {
+                const size_t index = i*tally_size+j;
+                ASSERT(direct[index] == want_direct[index] && scattered[index] == want_scattered[index]);
+                if (mode == ALEA_RR_COMBINED) ASSERT(product[index] == want_product[index]);
+                folded += detectors[i].volumes[j/2]*many_source[j]*(direct[index]+scattered[index]);
+            }
+            ASSERT_NEAR(folded, expected[i].rate, 1e-12);
+        }
+    }
+
+    ASSERT_EQ(alea_detector_response_many(fixture.sys, fixture.model, ALEA_RR_COMBINED, fixture.detectors,
+        tally_count, many_source, &sphere, direct, scattered, NULL, actual, NULL), ALEA_OK);
+    for (size_t i = 0; i < tally_count; ++i)
+        ASSERT(actual[i].rate == expected[i].rate && actual[i].adjoint.converged);
+    ASSERT_EQ(alea_detector_response_many(fixture.sys, fixture.model, ALEA_RR_ADJOINT, fixture.detectors,
+        tally_count, (double[]){NAN}, &sphere, direct, scattered, NULL, actual, NULL), ALEA_OK);
+    for (size_t i = 0; i < batch_size; ++i)
+        ASSERT(direct[i] == want_direct[i] && scattered[i] == want_scattered[i]);
+    alea_mg_coupled_destroy(fixture.model);
+    alea_destroy(fixture.sys);
+}
+
+TEST(detector_many_rejects_invalid_modes_and_overlaps_before_solving) {
+    many_fixture_t f = {0};
+    setup_many(&f);
+    if (alea_test_current_failed) return;
+    double direct[batch_size] = {9}, scattered[batch_size], product[batch_size], mult = 8;
+    alea_detector_result_t results[tally_count] = {{.rate = 7}};
+    ASSERT_EQ(alea_detector_response_many(f.sys, f.model, ALEA_RR_COMBINED, f.detectors, 0,
+        many_source, &sphere, direct, scattered, product, results, &mult), ALEA_ERR_INVALID_ARG);
+    ASSERT_EQ(alea_detector_response_many(f.sys, f.model, ALEA_RR_COMBINED, f.detectors, SIZE_MAX,
+        many_source, &sphere, direct, scattered, product, results, &mult), ALEA_ERR_OVERFLOW);
+    ASSERT_EQ(alea_detector_response_many(f.sys, f.model, (alea_rr_mode_t)-1, f.detectors, tally_count,
+        many_source, &sphere, direct, scattered, product, results, &mult), ALEA_ERR_INVALID_ARG);
+    ASSERT_EQ(alea_detector_response_many(f.sys, f.model, ALEA_RR_FORWARD, f.detectors, tally_count,
+        NULL, &sphere, NULL, NULL, NULL, results, &mult), ALEA_ERR_NULL_ARG);
+    ASSERT_EQ(alea_detector_response_many(f.sys, f.model, ALEA_RR_FORWARD, f.detectors, tally_count,
+        many_source, &sphere, direct, NULL, NULL, results, &mult), ALEA_ERR_INVALID_ARG);
+    ASSERT_EQ(alea_detector_response_many(f.sys, f.model, ALEA_RR_ADJOINT, f.detectors, tally_count,
+        NULL, &sphere, direct, scattered, product, results, &mult), ALEA_ERR_INVALID_ARG);
+    ASSERT_EQ(alea_detector_response_many(f.sys, f.model, ALEA_RR_ADJOINT, f.detectors, tally_count,
+        NULL, &sphere, direct, NULL, NULL, results, &mult), ALEA_ERR_NULL_ARG);
+    ASSERT_EQ(alea_detector_response_many(f.sys, f.model, ALEA_RR_COMBINED, f.detectors, tally_count,
+        many_source, &sphere, direct, direct+1, product, results, &mult), ALEA_ERR_INVALID_ARG);
+    ASSERT_EQ(alea_detector_response_many(f.sys, f.model, ALEA_RR_COMBINED, f.detectors, tally_count,
+        many_source, &sphere, direct, scattered, product, results, &results[1].rate), ALEA_ERR_INVALID_ARG);
+    ASSERT_EQ(alea_detector_response_many(f.sys, f.model, ALEA_RR_COMBINED, f.detectors, tally_count,
+        direct, &sphere, direct, scattered, product, results, &mult), ALEA_ERR_INVALID_ARG);
+    f.detectors[2].volumes = direct;
+    ASSERT_EQ(alea_detector_response_many(f.sys, f.model, ALEA_RR_ADJOINT, f.detectors, tally_count,
+        NULL, &sphere, direct, scattered, NULL, results, &mult), ALEA_ERR_INVALID_ARG);
+    f.detectors[2].volumes = NULL;
+    ASSERT_EQ(alea_detector_response_many(f.sys, f.model, ALEA_RR_ADJOINT, f.detectors, tally_count,
+        NULL, &sphere, direct, scattered, NULL, results, &mult), ALEA_ERR_NULL_ARG);
+    f.detectors[2].volumes = f.detectors[0].volumes;
+    f.detectors[2].aperture.normal[0] = 0;
+    ASSERT_EQ(alea_detector_response_many(f.sys, f.model, ALEA_RR_COMBINED, f.detectors, tally_count,
+        many_source, &sphere, direct, scattered, product, results, &mult), ALEA_ERR_INVALID_ARG);
+    ASSERT(direct[0] == 9 && results[0].rate == 7 && mult == 8);
+
+    const alea_mg_material_t materials[2] = {{0}};
+    const alea_direct_problem_t wrong_cells = {
+        .aperture = f.detectors[0].aperture, .max_distance = f.detectors[0].max_distance,
+        .region_count = 3, .n_groups = 2, .materials = materials,
+        .volumes = f.detectors[0].volumes, .response = f.detectors[0].response
+    };
+    ASSERT_EQ(alea_direct_green_row(f.sys, &wrong_cells, direct), ALEA_ERR_INVALID_ARG);
+    alea_mg_coupled_destroy(f.model);
+    alea_destroy(f.sys);
+}
+
+TEST(detector_many_discards_all_tallies_after_a_late_failure) {
+    many_fixture_t f = {0};
+    setup_many(&f);
+    if (alea_test_current_failed) return;
+    const double tiny = nextafter(0, 1);
+    const double invalid_normalization[] = {tiny, tiny};
+    f.detectors[1].volumes = invalid_normalization;
+    double direct[batch_size], scattered[batch_size], product[batch_size], mult;
+    for (size_t i = 0; i < batch_size; ++i) direct[i] = scattered[i] = product[i] = 9;
+    alea_detector_result_t results[tally_count];
+    ASSERT_EQ(alea_detector_response_many(f.sys, f.model, ALEA_RR_COMBINED, f.detectors, tally_count,
+        many_source, &sphere, direct, scattered, product, results, &mult), ALEA_ERR_OVERFLOW);
+    ASSERT(mult == 0 && results[0].adjoint.converged);
+    ASSERT(results[1].adjoint.iterations == 0 && results[2].adjoint.iterations == 0);
+    for (size_t i = 0; i < tally_count; ++i) ASSERT(results[i].rate == 0 && results[i].forward.converged);
+    for (size_t i = 0; i < batch_size; ++i) ASSERT(direct[i] == 0 && scattered[i] == 0 && product[i] == 0);
+    alea_mg_coupled_destroy(f.model);
+    alea_destroy(f.sys);
+}
+
+TEST(detector_many_keeps_unconverged_reports_and_clears_the_batch) {
+    many_fixture_t f = {0};
+    setup_many(&f);
+    if (alea_test_current_failed) return;
+    alea_random_ray_options_t limit = sphere;
+    limit.max_iterations = 1;
+    alea_detector_result_t results[tally_count];
+    double mult;
+    ASSERT_EQ(alea_detector_response_many(f.sys, f.model, ALEA_RR_FORWARD, f.detectors, tally_count,
+        many_source, &limit, NULL, NULL, NULL, results, &mult), ALEA_OK);
+    ASSERT(mult == 0);
+    for (size_t i = 0; i < tally_count; ++i) {
+        ASSERT(!results[i].forward.converged && results[i].forward.iterations == 1);
+        ASSERT(results[i].rate == 0 && results[i].adjoint.iterations == 0);
+    }
+
+    f.detectors[0].response = (double[]){0,0};
+    double direct[batch_size], scattered[batch_size], product[batch_size];
+    for (size_t i = 0; i < batch_size; ++i) direct[i] = scattered[i] = 9;
+    ASSERT_EQ(alea_detector_response_many(f.sys, f.model, ALEA_RR_ADJOINT, f.detectors, tally_count,
+        NULL, &limit, direct, scattered, NULL, results, &mult), ALEA_OK);
+    ASSERT(mult == 0 && results[0].adjoint.converged);
+    ASSERT(!results[1].adjoint.converged && results[1].adjoint.iterations == 1);
+    ASSERT(!results[2].adjoint.converged && results[2].adjoint.iterations == 0);
+    for (size_t i = 0; i < tally_count; ++i) ASSERT(results[i].rate == 0 && results[i].forward.iterations == 0);
+    for (size_t i = 0; i < batch_size; ++i) ASSERT(direct[i] == 0 && scattered[i] == 0);
+
+    const double no_source[tally_size] = {0};
+    for (size_t i = 0; i < batch_size; ++i) direct[i] = scattered[i] = product[i] = 9;
+    ASSERT_EQ(alea_detector_response_many(f.sys, f.model, ALEA_RR_COMBINED, f.detectors, tally_count,
+        no_source, &limit, direct, scattered, product, results, &mult), ALEA_OK);
+    ASSERT(mult == 0 && results[0].adjoint.converged);
+    ASSERT(!results[1].adjoint.converged && results[1].adjoint.iterations == 1);
+    ASSERT(results[2].adjoint.iterations == 0);
+    for (size_t i = 0; i < tally_count; ++i) ASSERT(results[i].rate == 0 && results[i].forward.converged);
+    for (size_t i = 0; i < batch_size; ++i) ASSERT(direct[i] == 0 && scattered[i] == 0 && product[i] == 0);
+    alea_mg_coupled_destroy(f.model);
+    alea_destroy(f.sys);
 }
 
 TEST_MAIN()

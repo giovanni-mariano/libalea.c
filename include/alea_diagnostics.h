@@ -107,6 +107,32 @@ alea_error_t alea_detector_response_coupled(alea_system_t* sys,
     double* scattered, double* contribution, alea_detector_result_t* result,
     double* multiplication);
 
+typedef enum { ALEA_RR_FORWARD, ALEA_RR_ADJOINT, ALEA_RR_COMBINED } alea_rr_mode_t;
+
+/** Evaluate one or more detectors on a shared set of coupled Random Ray tracks.
+ * The Green rows and contribution use [detector][region][N+P], in the units
+ * of alea_detector_response_coupled. Supply results[detector_count].
+ *
+ * ALEA_RR_FORWARD requires source and produces rates only. Pass NULL for
+ * direct, scattered and contribution. Detector volumes may be NULL.
+ * ALEA_RR_ADJOINT requires direct, scattered and detector volumes. It ignores
+ * source, requires contribution to be NULL and leaves rates zero.
+ * ALEA_RR_COMBINED requires source, direct, scattered and detector volumes.
+ * Pass NULL for contribution to omit the flux-importance product.
+ *
+ * The optional multiplication scalar describes the shared forward solve and
+ * is zero in adjoint mode. Output buffers must be disjoint from one another
+ * and from inputs used by the solve. On runtime failure or an iteration
+ * limit all rates, rows, maps and multiplication are cleared. Reports from
+ * attempted solves are retained. An iteration limit returns ALEA_OK.
+ */
+alea_error_t alea_detector_response_many(alea_system_t* sys,
+    const alea_mg_coupled_t* model, alea_rr_mode_t mode,
+    const alea_coupled_detector_t* detectors, size_t detector_count,
+    const double* source, const alea_random_ray_options_t* options, double* direct,
+    double* scattered, double* contribution, alea_detector_result_t* results,
+    double* multiplication);
+
 /** Sample mean and standard error of the mean across independent chord sets.
  * The error measures chord sampling only. It excludes spatial discretization,
  * group collapse, aperture quadrature and iteration bias. */

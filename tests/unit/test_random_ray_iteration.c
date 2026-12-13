@@ -235,11 +235,12 @@ TEST(random_ray_coupled_tiny_prompt_with_self_scatter) {
     ASSERT_NEAR(flux[0] / photon, 1.0, 1e-13);
 }
 
-TEST(random_ray_coupled_p1_transpose_and_detector_source) {
+static void check_p1_transpose_and_detector_source(const double* multipliers) {
     const alea_rr_tracks_t tracks = {
         .ray_count = 2, .offsets = (const uint64_t[]){0, 1, 2},
         .region_indices = (const size_t[]){0, 0}, .lengths = (const double[]){1, 3},
-        .weight = 0.5, .directions = (const double[]){1, 0, 0, -1, 0, 0}
+        .weight = 0.5, .directions = (const double[]){1, 0, 0, -1, 0, 0},
+        .multipliers = multipliers
     };
     const double isotropic_prompt = 0.3, anisotropic_prompt = 0.08, photon_scatter = 0.4;
     const alea_mg_material_t material = {
@@ -257,14 +258,18 @@ TEST(random_ray_coupled_p1_transpose_and_detector_source) {
     /* H maps the scalar and x-directed P1 source coefficients to moments.
      * The unequal track lengths produce a nonzero off-diagonal entry. */
     const double short_integral = exp(-1.0), long_integral = 2.0 + exp(-3.0);
-    const double h00 = (short_integral + long_integral) / 4.0;
-    const double h03 = sqrt(3.0) * (short_integral - long_integral) / 4.0;
+    const double w0 = multipliers ? multipliers[0] : 1;
+    const double w1 = multipliers ? multipliers[1] : 1;
+    const double weighted_length = w0 + 3*w1;
+    const double h00 = (w0*short_integral + w1*long_integral) / weighted_length;
+    const double h03 = sqrt(3.0) * (w0*short_integral - w1*long_integral) / weighted_length;
     const double photon_factor = 1.0 / (1.0 - photon_scatter * h00);
     const double expected = (isotropic_prompt * h00 * h00 +
                              anisotropic_prompt * h03 * h03) * photon_factor;
     ASSERT_EQ(alea_rr_iterate_coupled(&tracks, &problem, 100, 1e-13, forward, &volume, &result,
                                     NULL, final_source, NULL, NULL, 1), ALEA_OK);
     ASSERT(result.converged);
+    ASSERT_NEAR(volume, 0.5*weighted_length, 1e-14);
     ASSERT_NEAR(forward[1], expected, 1e-13);
     ASSERT_NEAR(final_source[4], isotropic_prompt * h00 + photon_scatter * expected, 1e-13);
     ASSERT_NEAR(final_source[7], anisotropic_prompt * h03, 1e-13);
@@ -294,6 +299,45 @@ TEST(random_ray_coupled_p1_transpose_and_detector_source) {
     ASSERT_NEAR(adjoint[1], h00 * expected_source[4], 1e-13);
     for (size_t j = 0; j < 8; ++j)
         ASSERT_NEAR(final_source[j], expected_source[j], 1e-13);
+}
+
+TEST(random_ray_coupled_p1_transpose_and_detector_source) {
+    check_p1_transpose_and_detector_source(NULL);
+    if (alea_test_current_failed) return;
+    check_p1_transpose_and_detector_source((double[]){.25, 1.75});
+}
+
+TEST(random_ray_weighted_vacuum_tallies) {
+    double factors[] = {.25, 1.75};
+    const alea_rr_tracks_t tracks = {
+        .ray_count = 2, .offsets = (const uint64_t[]){0, 1, 2},
+        .region_indices = (const size_t[]){0, 0}, .lengths = (const double[]){1, 3},
+        .weight = .5, .multipliers = factors
+    };
+    const double source = 2, importance = 3;
+    const alea_mg_material_t vacuum = {0};
+    const alea_random_ray_problem_t problem = {
+        .region_count = 1, .n_groups = 1, .materials = &vacuum, .source = &source
+    };
+    const double weighted_length = .25 + 1.75*3;
+    double flux, volume, product = 0;
+    alea_random_ray_result_t result;
+    ASSERT_EQ(alea_rr_iterate(&tracks, &problem, 1, 1e-12, &flux, &volume, &result, NULL, NULL),
+              ALEA_OK);
+    ASSERT_NEAR(volume, tracks.weight*weighted_length, 1e-14);
+    ASSERT_NEAR(flux, source*(.25 + 1.75*9)/(2*weighted_length), 1e-14);
+    ASSERT_NEAR(result.leakage, source*volume, 1e-14);
+    ASSERT_NEAR(result.emission, result.leakage, 1e-14);
+    ASSERT_EQ(alea_rr_pair(&tracks, &problem, &source, &importance, &product), ALEA_OK);
+    ASSERT_NEAR(product, tracks.weight*source*importance*(.25 + 1.75*27)/6, 1e-14);
+
+    const double invalid[] = {0, -1, INFINITY, NAN};
+    for (size_t i = 0; i < sizeof(invalid)/sizeof(*invalid); ++i) {
+        factors[1] = invalid[i];
+        ASSERT_EQ(alea_rr_iterate(&tracks, &problem, 1, 1e-12, &flux, &volume, &result, NULL, NULL),
+                  ALEA_ERR_INVALID_ARG);
+        ASSERT_EQ(alea_rr_pair(&tracks, &problem, &source, &importance, &product), ALEA_ERR_INVALID_ARG);
+    }
 }
 
 TEST(random_ray_coupled_iteration_limits_and_leakage) {

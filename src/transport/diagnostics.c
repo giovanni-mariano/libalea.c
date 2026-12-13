@@ -14,9 +14,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-static alea_error_t validate_problem(alea_system_t* sys, const alea_direct_problem_t* p,
-    const alea_mg_coupled_t* model) {
-    if (!p->materials || !p->volumes || !p->response) return ALEA_ERR_NULL_ARG;
+static alea_error_t validate_detector(alea_system_t* sys, const alea_direct_problem_t* p,
+    const alea_mg_coupled_t* model, bool require_volumes) {
+    if (!p->materials || !p->response || (require_volumes && !p->volumes)) return ALEA_ERR_NULL_ARG;
     if (!p->n_groups || !p->region_count ||
         (model ? model->cell_count : p->region_count) != alea_cell_count(sys) ||
         !isfinite(p->max_distance) || p->max_distance <= 0)
@@ -26,9 +26,17 @@ static alea_error_t validate_problem(alea_system_t* sys, const alea_direct_probl
     for (size_t g = 0; g < p->n_groups; ++g)
         if (!isfinite(p->response[g]) || p->response[g] < 0)
             return ALEA_ERR_INVALID_ARG;
-    for (size_t r = 0; r < p->region_count; ++r) {
+    for (size_t r = 0; p->volumes && r < p->region_count; ++r)
         if (!isfinite(p->volumes[r]) || p->volumes[r] < 0)
             return ALEA_ERR_INVALID_ARG;
+    return ALEA_OK;
+}
+
+static alea_error_t validate_problem(alea_system_t* sys, const alea_direct_problem_t* p,
+    const alea_mg_coupled_t* model) {
+    alea_error_t error = validate_detector(sys, p, model, true);
+    if (error != ALEA_OK) return error;
+    for (size_t r = 0; r < p->region_count; ++r) {
         const double* total = p->materials[r].total;
         if (!total) continue;
         for (size_t g = 0; g < p->n_groups; ++g)
@@ -43,11 +51,8 @@ typedef struct {
     const alea_random_ray_options_t* sphere;
     size_t order;
     double* direct;
-    double* scattered;
     double* contribution;
     alea_detector_result_t* result;
-    const double* excess;
-    double* multiplication;
     const alea_mg_coupled_t* model;
 } detector_run_t;
 
@@ -68,21 +73,25 @@ static alea_error_t score_ray(const detector_run_t* run, const double* direction
     /* Aperture rays travel opposite to the incident particle. */
     const double physical[] = {-direction[0], -direction[1], -direction[2]};
     alea_rr_basis(physical, run->order, basis);
+    const bool paired = run->contribution != NULL;
+    const bool importance_needed = run->direct || detector_moments || paired;
     for (size_t g = 0; g < p->n_groups; ++g) {
         double incident = weight * p->response[g];
-        double importance = incident;
-        for (size_t j = 0; j < count; ++j) {
-            size_t r = segments[j].region;
-            size_t index = r*p->n_groups + g;
-            const double* total = p->materials[r].total;
-            segments[j].adjoint_in = importance;
-            alea_characteristic_result_t segment = alea_characteristic_integrate(
-                importance, 0, total ? total[g] : 0, segments[j].length);
-            importance = segment.outgoing;
-            if (p->volumes[r] > 0) run->direct[index] += segment.integral;
-            if (detector_moments) {
-                for (size_t m = 0; m < moments; ++m)
-                    detector_moments[index*moments + m] += segment.integral * basis[m];
+        if (importance_needed) {
+            double importance = incident;
+            for (size_t j = 0; j < count; ++j) {
+                size_t r = segments[j].region;
+                size_t index = r*p->n_groups + g;
+                const double* total = p->materials[r].total;
+                if (paired) segments[j].adjoint_in = importance;
+                alea_characteristic_result_t segment = alea_characteristic_integrate(
+                    importance, 0, total ? total[g] : 0, segments[j].length);
+                importance = segment.outgoing;
+                if (run->direct && p->volumes[r] > 0) run->direct[index] += segment.integral;
+                if (detector_moments) {
+                    for (size_t m = 0; m < moments; ++m)
+                        detector_moments[index*moments + m] += segment.integral * basis[m];
+                }
             }
         }
         if (!forward_source) continue;
@@ -97,8 +106,9 @@ static alea_error_t score_ray(const detector_run_t* run, const double* direction
             double sigma = total ? total[g] : 0;
             double source = alea_rr_directional(forward_source + index*moments,
                                                 basis, moments);
-            run->contribution[index] += alea_characteristic_product(flux, source,
-                segments[j].adjoint_in, 0, sigma, segments[j].length);
+            if (paired)
+                run->contribution[index] += alea_characteristic_product(flux, source,
+                    segments[j].adjoint_in, 0, sigma, segments[j].length);
             flux = alea_characteristic_integrate(flux, source, sigma, segments[j].length).outgoing;
         }
         run->result->rate += incident * flux;
@@ -177,7 +187,7 @@ static alea_error_t trace_aperture(const detector_run_t* run,
     const alea_raycast_batch_options_t request = {
         .struct_size = sizeof(request), .projected_depth = -1
     };
-    memset(row, 0, p->region_count * p->n_groups * sizeof(double));
+    if (row) memset(row, 0, p->region_count * p->n_groups * sizeof(double));
     for (size_t start = 0; start < rule.ray_count;) {
         if (alea_interrupted()) {
             error = ALEA_ERR_INTERRUPTED;
@@ -205,7 +215,7 @@ static alea_error_t trace_aperture(const detector_run_t* run,
         start += count;
     }
 
-    for (size_t r = 0; r < p->region_count; ++r) {
+    for (size_t r = 0; row && r < p->region_count; ++r) {
         if (p->volumes[r] == 0) continue;
         for (size_t g = 0; g < p->n_groups; ++g) {
             size_t index = r*p->n_groups + g;
@@ -217,7 +227,7 @@ static alea_error_t trace_aperture(const detector_run_t* run,
         }
     }
 done:
-    if (error != ALEA_OK) memset(row, 0, p->region_count * p->n_groups * sizeof(double));
+    if (error != ALEA_OK && row) memset(row, 0, p->region_count * p->n_groups * sizeof(double));
     alea_raycast_batch_result_destroy(batch);
     free(origins);
     return error;
@@ -232,54 +242,143 @@ alea_error_t alea_direct_green_row(alea_system_t* sys,
     return trace_aperture(&run, NULL, NULL);
 }
 
-static alea_error_t solve_detector(const alea_rr_tracks_t* tracks,
+typedef struct {
+    alea_system_t* sys;
+    const alea_mg_coupled_t* model;
+    const alea_direct_problem_t* single;
+    const alea_coupled_detector_t* detectors;
+    size_t count, completed;
+    alea_rr_mode_t mode;
+    double *direct, *scattered, *contribution, *multiplication;
+    alea_detector_result_t* results;
+    const double* excess;
+} detector_set_t;
+
+static alea_direct_problem_t coupled_detector_problem(const alea_mg_coupled_t* model,
+    const alea_coupled_detector_t* detector) {
+    return (alea_direct_problem_t){
+        .region_count = model->region_count, .materials = model->regions,
+        .n_groups = model->neutron_groups + model->photon_groups,
+        .aperture = detector->aperture, .max_distance = detector->max_distance,
+        .volumes = detector->volumes, .response = detector->response
+    };
+}
+
+static alea_error_t solve_detector_set(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
     void* context) {
-    detector_run_t* run = context;
-    const alea_direct_problem_t* p = run->detector;
+    detector_set_t* set = context;
+    const bool with_forward = set->mode != ALEA_RR_ADJOINT;
+    const bool with_adjoint = set->mode != ALEA_RR_FORWARD;
+    const bool paired = set->contribution != NULL;
+    const size_t field_count = (size_t)with_forward + with_adjoint + paired;
+    const size_t neutrons = set->model ? set->model->neutron_groups : 0;
+    const size_t groups = problem->n_groups, regions = problem->region_count;
     const size_t moments = (problem->order+1)*(problem->order+1);
-    const size_t count = p->region_count * p->n_groups;
-    if (count > SIZE_MAX / sizeof(double) / moments / 3) return ALEA_ERR_OVERFLOW;
-    size_t entries = count * moments;
-    double* fields = calloc(3 * entries, sizeof(double));
-    double* volumes = malloc(p->region_count * sizeof(double));
+    const size_t count = regions * groups;
+    if (count > SIZE_MAX / sizeof(double) / moments / field_count) return ALEA_ERR_OVERFLOW;
+    const size_t entries = count * moments;
+    double* fields = malloc(field_count * entries * sizeof(double));
+    double* volumes = malloc(regions * sizeof(double));
     double* flux = malloc(count * sizeof(double));
     alea_error_t error = ALEA_ERR_OUT_OF_MEMORY;
     if (!fields || !volumes || !flux) goto done;
-    double* forward = fields;
-    double* detector = fields + entries;
-    double* adjoint = fields + 2*entries;
-    error = alea_rr_iterate_coupled(tracks, problem, options->max_iterations,
-        options->tolerance, flux, volumes, &run->result->forward, NULL, forward,
-        run->excess, run->multiplication, run->model ? run->model->neutron_groups : 0);
-    if (error != ALEA_OK || !run->result->forward.converged) goto done;
-    error = trace_aperture(run, forward, detector);
-    if (error != ALEA_OK) goto done;
+    double* forward = with_forward ? fields : NULL;
+    double* detector = with_adjoint ? fields + (with_forward ? entries : 0) : NULL;
+    double* adjoint = paired ? detector + entries : NULL;
+    if (with_forward) {
+        alea_random_ray_result_t report = {0};
+        error = alea_rr_iterate_coupled(tracks, problem, options->max_iterations,
+            options->tolerance, flux, volumes, &report, NULL, forward,
+            set->excess, set->multiplication, neutrons);
+        for (size_t i = 0; i < set->count; ++i) set->results[i].forward = report;
+        if (error != ALEA_OK || !report.converged) goto done;
+    } else {
+        error = alea_rr_sampled_volumes(tracks, regions, true, volumes);
+        if (error != ALEA_OK) goto done;
+    }
 
-    /* With H the track sweep and K the scattering operator, the collided
-     * importance z solves z = H^dagger K^dagger (detector + z). Use the
-     * same sampled volume inner product as the forward projection. */
-    for (size_t j = 0; j < entries; ++j)
-        detector[j] /= volumes[j / (p->n_groups * moments)];
     alea_random_ray_problem_t reverse = *problem;
     reverse.adjoint = 1;
-    error = alea_rr_iterate_coupled(tracks, &reverse, options->max_iterations,
-        options->tolerance, flux, volumes, &run->result->adjoint, detector, adjoint,
-        NULL, NULL, run->model ? run->model->neutron_groups : 0);
-    if (error != ALEA_OK || !run->result->adjoint.converged) goto done;
-    for (size_t i = 0; i < count; ++i) {
-        size_t r = i / p->n_groups;
-        if (p->volumes[r] > 0) run->scattered[i] = flux[i] * volumes[r] / p->volumes[r];
-        if (!isfinite(run->scattered[i]) || !isfinite(run->contribution[i])) {
-            error = ALEA_ERR_OVERFLOW;
-            goto done;
+    for (size_t i = 0; i < set->count; ++i) {
+        const alea_direct_problem_t p = set->single ? *set->single
+            : coupled_detector_problem(set->model, &set->detectors[i]);
+        const size_t offset = with_adjoint ? i*count : 0;
+        const detector_run_t run = {
+            .sys = set->sys, .model = set->model, .sphere = options, .order = problem->order,
+            .detector = &p, .result = &set->results[i],
+            .direct = with_adjoint ? set->direct + offset : NULL,
+            .contribution = paired ? set->contribution + offset : NULL
+        };
+        if (detector) memset(detector, 0, entries * sizeof(double));
+        if (paired) memset(run.contribution, 0, count * sizeof(double));
+        error = trace_aperture(&run, forward, detector);
+        if (error != ALEA_OK) goto done;
+        if (with_adjoint) {
+            /* With H the track sweep and K the scattering operator, the
+             * collided importance z solves z = H^dagger K^dagger (detector + z).
+             * Use the same sampled volume inner product as the forward projection. */
+            for (size_t j = 0; j < entries; ++j) {
+                detector[j] /= volumes[j / (groups * moments)];
+                if (!isfinite(detector[j])) {
+                    error = ALEA_ERR_OVERFLOW;
+                    goto done;
+                }
+            }
+            error = alea_rr_iterate_coupled(tracks, &reverse, options->max_iterations,
+                options->tolerance, flux, volumes, &run.result->adjoint, detector, adjoint,
+                NULL, NULL, neutrons);
+            if (error != ALEA_OK || !run.result->adjoint.converged) goto done;
+            for (size_t j = 0; j < count; ++j) {
+                const size_t r = j / groups;
+                const double value = p.volumes[r] > 0 ? flux[j] * volumes[r] / p.volumes[r] : 0;
+                if (!isfinite(value) || (paired && !isfinite(run.contribution[j]))) {
+                    error = ALEA_ERR_OVERFLOW;
+                    goto done;
+                }
+                set->scattered[offset+j] = value;
+            }
         }
+        if (paired) {
+            error = alea_rr_pair(tracks, problem, forward, adjoint, run.contribution);
+            if (error != ALEA_OK) goto done;
+        }
+        ++set->completed;
     }
-    error = alea_rr_pair(tracks, problem, forward, adjoint, run->contribution);
 done:
     free(flux);
     free(volumes);
     free(fields);
+    return error;
+}
+
+static alea_error_t run_detector_set(detector_set_t* set, size_t groups, size_t regions,
+    size_t order, const alea_mg_material_t* materials, const double* source,
+    const alea_random_ray_options_t* options) {
+    const size_t values = groups * regions;
+    const size_t bytes = set->mode == ALEA_RR_FORWARD ? 0 : set->count * values * sizeof(double);
+    for (size_t i = 0; i < set->count; ++i) set->results[i] = (alea_detector_result_t){0};
+    if (set->multiplication) *set->multiplication = 0;
+
+    /* The chord builder validates the source array. The adjoint iteration
+     * takes its source from the aperture moments instead. */
+    double* zeros = set->mode == ALEA_RR_ADJOINT ? calloc(values, sizeof(double)) : NULL;
+    const alea_random_ray_problem_t problem = {
+        .region_count = regions, .n_groups = groups, .order = order,
+        .materials = materials, .source = set->mode == ALEA_RR_ADJOINT ? zeros : source
+    };
+    alea_error_t error = ALEA_ERR_OUT_OF_MEMORY;
+    if (problem.source)
+        error = alea_rr_with_tracks(set->sys, &problem, options, set->excess,
+                                    set->model, solve_detector_set, set);
+    free(zeros);
+    if (error != ALEA_OK || set->completed != set->count) {
+        if (set->direct) memset(set->direct, 0, bytes);
+        if (set->scattered) memset(set->scattered, 0, bytes);
+        if (set->contribution) memset(set->contribution, 0, bytes);
+        for (size_t i = 0; i < set->count; ++i) set->results[i].rate = 0;
+        if (set->multiplication) *set->multiplication = 0;
+    }
     return error;
 }
 
@@ -297,28 +396,13 @@ static alea_error_t detector_response(alea_system_t* sys,
     for (size_t i = 0; i < count; ++i)
         if (detector->volumes[i / detector->n_groups] == 0 && source[i] != 0)
             return ALEA_ERR_INVALID_ARG;
-    const alea_random_ray_problem_t problem = {
-        .region_count = detector->region_count, .n_groups = detector->n_groups,
-        .order = order, .materials = detector->materials, .source = source
-    };
-    detector_run_t run = {
-        .sys = sys, .detector = detector, .sphere = options, .order = order,
+    detector_set_t set = {
+        .sys = sys, .model = model, .single = detector, .count = 1, .mode = ALEA_RR_COMBINED,
         .direct = direct, .scattered = scattered, .contribution = contribution,
-        .result = result, .excess = excess, .multiplication = multiplication,
-        .model = model
+        .results = result, .excess = excess, .multiplication = multiplication
     };
-    memset(scattered, 0, count * sizeof(double));
-    memset(contribution, 0, count * sizeof(double));
-    error = alea_rr_with_tracks(sys, &problem, options, excess,
-        model, solve_detector, &run);
-    if (error != ALEA_OK || !result->forward.converged || !result->adjoint.converged) {
-        memset(direct, 0, count * sizeof(double));
-        memset(scattered, 0, count * sizeof(double));
-        memset(contribution, 0, count * sizeof(double));
-        result->rate = 0;
-        if (multiplication) *multiplication = 0;
-    }
-    return error;
+    return run_detector_set(&set, detector->n_groups, detector->region_count, order,
+                            detector->materials, source, options);
 }
 
 alea_error_t alea_detector_response(alea_system_t* sys,
@@ -351,12 +435,89 @@ alea_error_t alea_detector_response_coupled(alea_system_t* sys,
     if (result) *result = (alea_detector_result_t){0};
     if (multiplication) *multiplication = 0;
     if (!model || !detector || !multiplication) return ALEA_ERR_NULL_ARG;
-    const alea_direct_problem_t problem = {
-        .region_count = model->region_count, .materials = model->regions,
-        .n_groups = model->neutron_groups + model->photon_groups,
-        .aperture = detector->aperture, .max_distance = detector->max_distance,
-        .volumes = detector->volumes, .response = detector->response
-    };
+    const alea_direct_problem_t problem = coupled_detector_problem(model, detector);
     return detector_response(sys, &problem, model->order, source, options, direct,
         scattered, contribution, result, model->excess, multiplication, model);
+}
+
+typedef struct {
+    const void* data;
+    size_t bytes;
+} detector_buffer_t;
+
+static bool buffers_overlap(detector_buffer_t a, detector_buffer_t b) {
+    if (!a.data || !b.data) return false;
+    const uintptr_t start_a = (uintptr_t)a.data, start_b = (uintptr_t)b.data;
+    return start_a <= start_b ? start_b - start_a < a.bytes : start_a - start_b < b.bytes;
+}
+
+static bool overlaps_outputs(const detector_buffer_t* outputs, size_t count,
+    const void* data, size_t bytes) {
+    const detector_buffer_t input = {data, bytes};
+    for (size_t i = 0; i < count; ++i)
+        if (buffers_overlap(input, outputs[i])) return true;
+    return false;
+}
+
+alea_error_t alea_detector_response_many(alea_system_t* sys,
+    const alea_mg_coupled_t* model, alea_rr_mode_t mode,
+    const alea_coupled_detector_t* detectors, size_t detector_count,
+    const double* source, const alea_random_ray_options_t* options, double* direct,
+    double* scattered, double* contribution, alea_detector_result_t* results,
+    double* multiplication) {
+    if (!sys || !model || !detectors || !options || !results) return ALEA_ERR_NULL_ARG;
+    if (!detector_count ||
+        (mode != ALEA_RR_FORWARD && mode != ALEA_RR_ADJOINT && mode != ALEA_RR_COMBINED))
+        return ALEA_ERR_INVALID_ARG;
+    if ((mode != ALEA_RR_ADJOINT && !source) ||
+        (mode != ALEA_RR_FORWARD && (!direct || !scattered))) return ALEA_ERR_NULL_ARG;
+    if ((mode == ALEA_RR_FORWARD && (direct || scattered)) ||
+        (mode != ALEA_RR_COMBINED && contribution)) return ALEA_ERR_INVALID_ARG;
+
+    const size_t groups = model->neutron_groups + model->photon_groups;
+    const size_t regions = model->region_count, values = groups * regions;
+    const bool green = mode != ALEA_RR_FORWARD;
+    if (detector_count > SIZE_MAX / sizeof(*detectors) ||
+        detector_count > SIZE_MAX / sizeof(*results) ||
+        (green && detector_count > SIZE_MAX / sizeof(double) / values))
+        return ALEA_ERR_OVERFLOW;
+    const size_t bytes = green ? detector_count * values * sizeof(double) : 0;
+    const detector_buffer_t outputs[] = {
+        {direct, bytes}, {scattered, bytes}, {contribution, bytes},
+        {results, detector_count * sizeof(*results)}, {multiplication, sizeof(*multiplication)}
+    };
+    const size_t output_count = sizeof(outputs)/sizeof(*outputs);
+    for (size_t i = 0; i < output_count; ++i)
+        for (size_t j = 0; j < i; ++j)
+            if (buffers_overlap(outputs[i], outputs[j])) return ALEA_ERR_INVALID_ARG;
+    if (overlaps_outputs(outputs, output_count, detectors, detector_count * sizeof(*detectors)) ||
+        overlaps_outputs(outputs, output_count, options, sizeof(*options)) ||
+        (mode != ALEA_RR_ADJOINT && overlaps_outputs(outputs, output_count, source, values * sizeof(*source))))
+        return ALEA_ERR_INVALID_ARG;
+
+    for (size_t i = 0; i < detector_count; ++i) {
+        const alea_direct_problem_t p = coupled_detector_problem(model, &detectors[i]);
+        if (overlaps_outputs(outputs, output_count, p.volumes, regions * sizeof(*p.volumes)) ||
+            overlaps_outputs(outputs, output_count, p.response, groups * sizeof(*p.response)))
+            return ALEA_ERR_INVALID_ARG;
+        alea_error_t error = validate_detector(sys, &p, model, green);
+        if (error != ALEA_OK) return error;
+        alea_aperture_rule_t rule;
+        error = alea_aperture_rule_init(&p.aperture, &rule);
+        if (error != ALEA_OK) return error;
+        if (mode == ALEA_RR_COMBINED) {
+            for (size_t r = 0; r < regions; ++r) {
+                if (p.volumes[r] != 0) continue;
+                for (size_t g = 0; g < groups; ++g)
+                    if (source[r*groups+g] != 0) return ALEA_ERR_INVALID_ARG;
+            }
+        }
+    }
+
+    detector_set_t set = {
+        .sys = sys, .model = model, .detectors = detectors, .count = detector_count, .mode = mode,
+        .direct = direct, .scattered = scattered, .contribution = contribution,
+        .results = results, .excess = model->excess, .multiplication = multiplication
+    };
+    return run_detector_set(&set, groups, regions, model->order, model->regions, source, options);
 }

@@ -8,6 +8,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+typedef struct {
+    double center[3], radius, fraction;
+} alea_mg_ray_focus_t;
+
 struct alea_mg_coupled {
     size_t neutron_groups, photon_groups, order, region_count;
     alea_mg_material_t* regions;
@@ -18,6 +22,7 @@ struct alea_mg_coupled {
     size_t* first_region;
     double* cuts;
     alea_mg_refinement_box_t* boxes;
+    alea_mg_ray_focus_t ray_focus;
 };
 
 /* Both the model layout and the splitter use x/y/z row-major indexing. */

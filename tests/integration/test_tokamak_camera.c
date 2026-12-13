@@ -408,6 +408,125 @@ TEST(camera_convergence) {
     if (full) printf("\n");
 }
 
+/* Enclose the accepted part of both views in one sphere. Use a single
+ * proposal for all response bins, leaving 20% of draws global. */
+static void focus_camera(camera_t* camera) {
+    const double center[] = {5.3, 0, 0};
+    const double radius = 1.6;
+    const double slope = sqrt(1-CAM_MU*CAM_MU)/CAM_MU;
+    /* The squared distance bound is convex along x. */
+    for (int i = 0; i < 2; ++i) {
+        double x = i ? CAM_OUTER : CAM_INNER;
+        double reach = CAM_OFFSET + CAM_DISK + (CAM_X-x)*slope;
+        ASSERT(hypot(x-center[0], reach) < radius);
+    }
+    ASSERT_EQ(alea_mg_coupled_set_ray_focus(camera->model, center, radius, .8), ALEA_OK);
+}
+
+TEST(camera_focused_green_row) {
+    /* Compare a replicated adjoint Green row with a direct forward fold
+     * on the same weighted chords. Use the small mesh in routine tests. */
+    camera_t camera = {0};
+    build_camera(&camera, 1);
+    if (alea_test_current_failed) return;
+    focus_camera(&camera);
+    if (alea_test_current_failed) return;
+    const double response[CAM_BINS] = {0,0,1};
+    const alea_coupled_detector_t detector = {
+        .aperture = aperture(CAM_UPPER, 1), .max_distance = CAM_FLIGHT,
+        .volumes = camera.volumes, .response = response
+    };
+    alea_random_ray_options_t options = {
+        .radius = CAM_BOUNDARY, .seed = 9401, .ray_count = 8192,
+        .max_iterations = 8, .tolerance = 1e-11
+    };
+    double direct[entries];
+    alea_rr_estimate_t row[entries], contribution[entries];
+    alea_detector_replicates_t result;
+    ASSERT_EQ(alea_detector_response_replicates(camera.sys, camera.model, &detector,
+        camera.source, &options, 2, direct, row, contribution, NULL, &result), ALEA_OK);
+    ASSERT_EQ(result.completed, 2);
+    weights_t w[CAM_CHANNELS] = {0};
+    integrate_weights(&camera, CAM_UPPER, 1, &w[CAM_UPPER]);
+    if (alea_test_current_failed) return;
+    camera_rates_t rates = {0};
+    for (size_t i = 0; i < 2; ++i) {
+        sample_camera(&camera, options.ray_count, options.seed+i, &w, 1, i+1, &rates);
+        if (alea_test_current_failed) return;
+    }
+    const alea_rr_estimate_t folded = rates[CAM_UPPER][CAM_GAMMA];
+    ASSERT(folded.mean > 0 && folded.standard_error > 0);
+    ASSERT_NEAR(result.rate.mean, folded.mean, 1e-13);
+    ASSERT_NEAR(result.rate.standard_error, folded.standard_error, 1e-13);
+    alea_mg_coupled_destroy(camera.model);
+    alea_destroy(camera.sys);
+}
+
+/* Build the response matrix before choosing either plasma profile.
+ * The two profiles put different fractions of unit emission in z > 0. */
+TEST(camera_reuse_adjoint_rows_for_two_plasma_profiles) {
+    camera_t camera = {0};
+    build_camera(&camera, 1);
+    if (alea_test_current_failed) return;
+    focus_camera(&camera);
+    if (alea_test_current_failed) return;
+
+    enum { tallies = 2*CAM_CHANNELS, stride = (3 + layers*strips*bands)*CAM_BINS };
+    ASSERT_EQ(camera.count*CAM_BINS, stride);
+    const double response[2][CAM_BINS] = {{1,1,0}, {0,0,1}};
+    alea_coupled_detector_t detectors[tallies];
+    for (int i = 0; i < tallies; ++i) {
+        alea_aperture_t disk = aperture(i/2, 1);
+        disk.radial_bins = 2;
+        disk.disk_azimuths = 4;
+        disk.cosine_bins = 8;
+        disk.direction_azimuths = 12;
+        detectors[i] = (alea_coupled_detector_t){
+            .aperture = disk, .max_distance = CAM_FLIGHT,
+            .volumes = camera.volumes, .response = response[i%2]
+        };
+    }
+    const alea_random_ray_options_t options = {
+        .radius = CAM_BOUNDARY, .seed = 9401, .ray_count = 8192,
+        .max_iterations = 8, .tolerance = 1e-11
+    };
+    double direct[tallies*stride], scattered[tallies*stride];
+    alea_detector_result_t results[tallies];
+    ASSERT_EQ(alea_detector_response_many(camera.sys, camera.model, ALEA_RR_ADJOINT,
+        detectors, tallies, NULL, &options, direct, scattered, NULL, results, NULL), ALEA_OK);
+    for (int i = 0; i < tallies; ++i) {
+        ASSERT(results[i].adjoint.converged && results[i].forward.iterations == 0);
+        ASSERT(results[i].rate == 0);
+        size_t upper = i*stride + CAM_BINS + CAM_FAST;
+        ASSERT(scattered[upper] > 0);
+        if (i%2) ASSERT(direct[upper] == 0);
+        else ASSERT(direct[upper] > 0);
+        detectors[i].volumes = NULL; /* Only Green normalization needs these. */
+    }
+
+    const double upper_fraction[] = {1, .25};
+    for (size_t j = 0; j < 2; ++j) {
+        double source[stride] = {0};
+        source[CAM_FAST] = (1-upper_fraction[j])/camera.volumes[0];
+        source[CAM_BINS + CAM_FAST] = upper_fraction[j]/camera.volumes[1];
+        ASSERT_EQ(alea_detector_response_many(camera.sys, camera.model, ALEA_RR_FORWARD,
+            detectors, tallies, source, &options, NULL, NULL, NULL, results, NULL), ALEA_OK);
+        for (int i = 0; i < tallies; ++i) {
+            ASSERT(results[i].forward.converged && results[i].adjoint.iterations == 0);
+            double folded = 0;
+            ASSERT_EQ(alea_rr_fold_profile(camera.count, CAM_BINS, camera.volumes, source,
+                direct+i*stride, scattered+i*stride, &folded), ALEA_OK);
+            ASSERT(folded > 0);
+            ASSERT_NEAR(results[i].rate, folded, 1e-10*folded);
+        }
+        const double upper = results[CAM_UPPER*2].rate;
+        const double lower = results[CAM_LOWER*2].rate;
+        ASSERT(j == 0 ? upper > lower : lower > upper);
+    }
+    alea_mg_coupled_destroy(camera.model);
+    alea_destroy(camera.sys);
+}
+
 TEST(camera_local_refinement) {
     /* Prove the omitted strips and box remainders cannot contribute.
      * The last layer stays entirely within the corresponding bore. */
@@ -429,7 +548,8 @@ TEST(camera_local_refinement) {
     }
     const char* mode = getenv("ALEA_CAMERA_LOCAL");
     int precision = mode && strcmp(mode, "precision") == 0;
-    int extended = precision || (mode && strcmp(mode, "1") == 0);
+    int focused = mode && strcmp(mode, "focused") == 0;
+    int extended = precision || focused || (mode && strcmp(mode, "1") == 0);
     cam_projection_t p;
     ASSERT_EQ(cam_local_projection(extended ? 4000000 : 50000, 17321, &p), 0);
     for (int c = 0; c < CAM_CHANNELS; ++c)
@@ -441,14 +561,28 @@ TEST(camera_local_refinement) {
             else ASSERT(fabs(d.mean) < .01*a.mean + 4*d.se);
         }
     if (extended) {
-        const size_t repeats = precision ? 48 : 5;
-        const size_t seed = precision ? 9201 : 9001;
+        const size_t repeats = focused ? 32 : precision ? 48 : 5;
+        const size_t seed = focused ? 9401 : precision ? 9201 : 9001;
+        const size_t chords = focused ? 131072 : 1048576;
+        if (focused) {
+            focus_camera(&camera);
+            if (alea_test_current_failed) return;
+        }
         camera_rates_t rates = {0};
         printf("\n    %zu material bins\n", camera.count-3);
         for (size_t i = 0; i < repeats; ++i) {
-            sample_camera(&camera, 1048576, seed+i, &w, 1, i+1, &rates);
+            camera_rates_t one = {0};
+            sample_camera(&camera, chords, seed+i, &w, 1, 1, &one);
             if (alea_test_current_failed) return;
-            printf("    Finished seed %zu\n", seed+i);
+            if (focused) printf("FOCUS,%zu", seed+i);
+            for (int c = 0; c < CAM_CHANNELS; ++c)
+                for (int b = CAM_SLOW; b < CAM_BINS; ++b) {
+                    double rate = one[c][b].mean;
+                    ASSERT_EQ(alea_rr_update_estimate(&rates[c][b], i+1, rate), ALEA_OK);
+                    if (focused) printf(",%.17g", 1e6*rate);
+                }
+            if (focused) printf("\n");
+            else printf("    Finished seed %zu\n", seed+i);
             fflush(stdout);
         }
         for (int c = 0; c < CAM_CHANNELS; ++c)
@@ -461,7 +595,7 @@ TEST(camera_local_refinement) {
                        c, b, -100*d.mean/a.mean, 1e6*m.mean, 1e6*m.se,
                        1e6*r.mean, 1e6*r.standard_error);
                 ASSERT(r.mean > 0 && r.standard_error > 0);
-                if (precision) ASSERT(r.standard_error < .01*r.mean);
+                if (precision || focused) ASSERT(r.standard_error < .01*r.mean);
                 ASSERT_NEAR(r.mean, m.mean, .001*m.mean + 4*hypot(m.se, r.standard_error));
             }
     }

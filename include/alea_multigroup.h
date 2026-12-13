@@ -61,6 +61,21 @@ alea_error_t alea_mg_coupled_create(size_t neutron_groups, size_t photon_groups,
     const size_t* region_material, size_t region_count, alea_mg_coupled_t** out);
 void alea_mg_coupled_destroy(alea_mg_coupled_t* model);
 
+/** Configure stratified Random Ray chord sampling for a coupled model.
+ * The focus center and radius are in global cm, and fraction is strictly
+ * between zero and one. The center is copied. Each solve requires at least
+ * two chords and a focus sphere contained in the outer sampling sphere.
+ * Of N chords, floor(N * fraction) target the focus, clamped to [1, N-1].
+ * The others sample the whole sphere. All chords extend to the outer
+ * boundary. The solver applies the sampling correction to volumes, flux
+ * integrals and detector scores. Keep the focus fixed for a forward and
+ * adjoint pair. Excessive focusing can leave other regions unsampled.
+ * Pass a NULL center and zero radius and fraction to restore uniform
+ * sampling. Configure the model before solving and synchronize mutations
+ * with all solves that use it. */
+alea_error_t alea_mg_coupled_set_ray_focus(alea_mg_coupled_t* model,
+    const double center[3], double radius, double fraction);
+
 /** Local source coordinates in cm. X, Y and Z use the corresponding
  * Cartesian coordinate relative to center. SPHERE uses distance to center.
  * CYLINDER_Z uses distance to the z-parallel axis through center. */

@@ -409,6 +409,22 @@ size_t alea_mg_coupled_region_count(const alea_mg_coupled_t* model) {
     return model ? model->region_count : 0;
 }
 
+alea_error_t alea_mg_coupled_set_ray_focus(alea_mg_coupled_t* model,
+    const double center[3], double radius, double fraction) {
+    if (!model) return ALEA_ERR_NULL_ARG;
+    if (!center) {
+        if (radius != 0 || fraction != 0) return ALEA_ERR_INVALID_ARG;
+        model->ray_focus = (alea_mg_ray_focus_t){0};
+        return ALEA_OK;
+    }
+    if (!(radius > 0) || !isfinite(radius) || !(fraction > 0 && fraction < 1))
+        return ALEA_ERR_INVALID_ARG;
+    for (size_t axis = 0; axis < 3; ++axis)
+        if (!isfinite(center[axis])) return ALEA_ERR_INVALID_ARG;
+    model->ray_focus = (alea_mg_ray_focus_t){{center[0], center[1], center[2]}, radius, fraction};
+    return ALEA_OK;
+}
+
 void alea_mg_coupled_destroy(alea_mg_coupled_t* model) {
     if (!model) return;
     free(model->boxes);

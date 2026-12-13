@@ -17,7 +17,7 @@ typedef struct {
 static alea_error_t pair_group(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t* problem, size_t begin, size_t end, size_t g,
     const double* basis, size_t moments, const double* forward_source,
-    const double* adjoint_source, forward_segment_t* forward, double* contribution) {
+    const double* adjoint_source, double multiplier, forward_segment_t* forward, double* contribution) {
     double incoming = 0;
     for (size_t j = begin; j < end; ++j) {
         if ((j - begin) % 256 == 0 && alea_interrupted()) return ALEA_ERR_INTERRUPTED;
@@ -50,7 +50,7 @@ static alea_error_t pair_group(const alea_rr_tracks_t* tracks,
         const forward_segment_t entry = forward[j - begin];
         const double product = alea_characteristic_product(entry.incoming, entry.source,
             incoming, source, sigma, length);
-        const double updated = contribution[index] + tracks->weight * product;
+        const double updated = contribution[index] + tracks->weight * (multiplier * product);
         incoming = alea_characteristic_integrate(incoming, source, sigma, length).outgoing;
         if (!isfinite(updated) || !isfinite(incoming)) return ALEA_ERR_OVERFLOW;
         contribution[index] = updated;
@@ -84,11 +84,16 @@ alea_error_t alea_rr_pair(const alea_rr_tracks_t* tracks,
         }
         const size_t begin = tracks->offsets[ray], end = tracks->offsets[ray+1];
         if (begin == end) continue;
+        const double multiplier = alea_rr_ray_multiplier(tracks, ray);
+        if (!(multiplier > 0) || !isfinite(multiplier)) {
+            error = ALEA_ERR_INVALID_ARG;
+            goto done;
+        }
         if (problem->order)
             alea_rr_basis(tracks->directions + 3*ray, problem->order, basis);
         for (size_t g = 0; g < groups; ++g) {
             error = pair_group(tracks, problem, begin, end, g, basis, moments,
-                               forward_source, adjoint_source, forward, contribution);
+                               forward_source, adjoint_source, multiplier, forward, contribution);
             if (error != ALEA_OK) goto done;
         }
     }

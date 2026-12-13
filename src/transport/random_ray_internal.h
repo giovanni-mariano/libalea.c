@@ -18,7 +18,12 @@ typedef struct {
     const double* lengths;
     double weight; /* projected area per ray, cm^2 */
     const double* directions; /* physical forward directions, packed XYZ */
+    const double* multipliers; /* optional dimensionless importance factor per ray */
 } alea_rr_tracks_t;
+
+static inline double alea_rr_ray_multiplier(const alea_rr_tracks_t* tracks, size_t ray) {
+    return tracks->multipliers ? tracks->multipliers[ray] : 1.0;
+}
 
 typedef alea_error_t (*alea_rr_solve_fn)(const alea_rr_tracks_t*,
     const alea_random_ray_problem_t*, const alea_random_ray_options_t*, void*);
@@ -30,6 +35,10 @@ alea_error_t alea_rr_with_tracks(alea_system_t* sys,
 alea_error_t alea_rr_pair(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t* problem, const double* forward_source,
     const double* adjoint_source, double* contribution);
+
+/* With physical=false, omit the common projected area for moment projection. */
+alea_error_t alea_rr_sampled_volumes(const alea_rr_tracks_t* tracks, size_t regions,
+    bool physical, double* volumes);
 
 /* Optional detector moments are uncollided importance per sampled volume.
  * Optional final_source receives all directional source coefficients. */

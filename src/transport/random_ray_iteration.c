@@ -57,6 +57,7 @@ static double sweep(const alea_rr_tracks_t* tracks, const alea_random_ray_proble
     basis[0] = 1;
     double outgoing = 0;
     for (size_t ray = 0; ray < tracks->ray_count; ++ray) {
+        const double multiplier = alea_rr_ray_multiplier(tracks, ray);
         /* Reverse streaming retains the physical forward direction. Negating
          * it here would change the sign of odd angular moments. */
         if (problem->order)
@@ -74,10 +75,11 @@ static double sweep(const alea_rr_tracks_t* tracks, const alea_random_ray_proble
                     incoming, directional, total ? total[g] : 0, tracks->lengths[j]);
                 if (!isfinite(segment.outgoing) || !isfinite(segment.integral)) return NAN;
                 incoming = segment.outgoing;
+                const double integral = multiplier * segment.integral;
                 for (size_t m = 0; m < moments; ++m)
-                    integrals[base + m] += basis[m] * segment.integral;
+                    integrals[base + m] += basis[m] * integral;
             }
-            outgoing += incoming;
+            outgoing += multiplier * incoming;
         }
     }
     return outgoing;
@@ -136,6 +138,33 @@ static alea_error_t iterate_stage(const alea_rr_tracks_t* tracks,
     return ALEA_OK;
 }
 
+alea_error_t alea_rr_sampled_volumes(const alea_rr_tracks_t* tracks, size_t regions,
+    bool physical, double* volumes) {
+    /* The common projected area cancels in the moment projection, so keep
+     * only the relative ray multipliers in the volume denominator here. */
+    memset(volumes, 0, regions * sizeof(double));
+    if (tracks->multipliers) {
+        for (size_t ray = 0; ray < tracks->ray_count; ++ray) {
+            const double multiplier = tracks->multipliers[ray];
+            if (!(multiplier > 0) || !isfinite(multiplier)) return ALEA_ERR_INVALID_ARG;
+            for (size_t j = tracks->offsets[ray]; j < tracks->offsets[ray+1]; ++j)
+                volumes[tracks->region_indices[j]] += multiplier * tracks->lengths[j];
+        }
+    } else {
+        for (size_t j = 0; j < tracks->offsets[tracks->ray_count]; ++j)
+            volumes[tracks->region_indices[j]] += tracks->lengths[j];
+    }
+    for (size_t r = 0; r < regions; ++r) {
+        if (!isfinite(volumes[r])) return ALEA_ERR_OVERFLOW;
+        if (volumes[r] <= 0) return ALEA_ERR_INVALID_STATE;
+        if (physical) {
+            volumes[r] *= tracks->weight;
+            if (!isfinite(volumes[r]) || volumes[r] <= 0) return ALEA_ERR_OVERFLOW;
+        }
+    }
+    return ALEA_OK;
+}
+
 alea_error_t alea_rr_iterate_coupled(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t* problem, size_t max_iterations,
     double tolerance, double* flux, double* volumes, alea_random_ray_result_t* result,
@@ -154,21 +183,9 @@ alea_error_t alea_rr_iterate_coupled(const alea_rr_tracks_t* tracks,
         .moments = moments, .field = field, .source = field + entries,
         .integrals = field + 2*entries
     };
-    alea_error_t error = ALEA_ERR_OVERFLOW;
+    alea_error_t error = alea_rr_sampled_volumes(tracks, regions, false, volumes);
+    if (error != ALEA_OK) goto done;
     alea_random_ray_result_t report = {0};
-
-    /* Keep raw lengths until the final sweep. Equal ray weights cancel in
-     * the projection from angular tracks to region-average moments. */
-    memset(volumes, 0, regions * sizeof(double));
-    for (size_t j = 0; j < tracks->offsets[tracks->ray_count]; ++j)
-        volumes[tracks->region_indices[j]] += tracks->lengths[j];
-    for (size_t r = 0; r < regions; ++r) {
-        if (!isfinite(volumes[r])) goto done;
-        if (volumes[r] <= 0) {
-            error = ALEA_ERR_INVALID_STATE;
-            goto done;
-        }
-    }
 
     const group_range_t all = {0, groups};
     group_range_t stages[2] = {all};
