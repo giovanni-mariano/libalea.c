@@ -158,6 +158,9 @@ double alea_nuc_sample_angular_mu_internal(
     double select_xi, double sample_xi);
 int alea_nuc_validate_angular_internal(
     const alea_nuc_angular_dist_t* angular);
+alea_error_t alea_nuc_elastic_project(const alea_nuc_angular_point_t* point,
+    double awr, double energy, const double* bounds, size_t groups,
+    size_t order, double weight, double* row);
 void alea_nuc_rotate_direction_internal(
     const double incident[3], double mu, double phi, double output[3]);
 

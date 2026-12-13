@@ -255,3 +255,32 @@ iteration limits and four independent cell-group absorption perturbations.
 These checks use fixed tracks and synthetic coefficients. Sampling error,
 region refinement and agreement with independent continuous-energy transport
 remain separate validation tasks.
+
+## D017 Generate elastic neutron transfer from ACE
+
+2026-12-13 · Implemented in phase 5 · First part of [D014](#d014-generate-diagnostic-multigroup-data-in-alea)
+
+[alea_nuc_mg_elastic_material](../include/alea_nucdata.h) accepts decoded
+neutron tables, number densities, a group grid, a weighting spectrum and an
+angular order. It produces total attenuation and elastic-only laboratory
+transfer moments in the format consumed by D013. Use a spectrum appropriate
+to the plasma and material region. The existing default includes a fission
+spectrum at high energies.
+
+Integrate each evaluated center-of-mass angular law over the portion of its
+cosine intervals mapping into each outgoing group. Use outgoing speed for
+the laboratory angular quadrature to handle hydrogen near zero outgoing
+energy. For tabular data, CDF increments set bin mass and PDF endpoints set
+the within-bin shape. Weight each incident-energy interval by fluence and
+reaction cross section. Sum microscopic group constants by number density.
+
+The [Ni-61 fixture tests](../tests/nucdata/test_elastic_moments.c) compare
+moments for 14–14.2 MeV incident neutrons against ALEA continuous-energy
+collision samples and exercise a three-group detector calculation at P0–P3.
+Both methods read the same ACE table. Independent processing and diagnostic
+benchmarks are still required.
+
+Only stationary-target MT=2 events feed this transfer matrix. Other reactions
+and scattering below the specified energy cutoff remove particles. Extending
+the source to inelastic scattering, multiplication and prompt photons requires
+their outgoing distributions and yields.

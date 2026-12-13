@@ -703,6 +703,23 @@ void alea_nuc_mg_set_spectrum(alea_nuc_multigroup_t* mg, alea_nuc_spectrum_fn fn
  */
 alea_error_t alea_nuc_mg_collapse(alea_nuc_multigroup_t* mg, const alea_nuc_nuclide_t* nuc);
 
+/** Collapse stationary-target neutron elastic scattering for a mixture.
+ * grid supplies descending group bounds in MeV and the weighting spectrum
+ * (same default as alea_nuc_mg_collapse). All groups must lie within the
+ * pointwise grids. Use subdivisions >= 1 per incident-energy interval and
+ * check refinement for sharply varying spectra. Densities are atoms/(barn cm).
+ *
+ * Outputs in 1/cm are total[G] for attenuation and elastic transfer
+ * [order+1][incoming][outgoing] of laboratory Legendre moments (order 0..32,
+ * excluding 2l+1). Only MT=2 feeds the scattering source. Other reactions and
+ * outgoing energies below the grid remove particles. Uses pointwise tables
+ * without thermal motion, bound scattering or probability-table corrections.
+ * Caller owns disjoint arrays. Outputs are updated only on success.
+ */
+alea_error_t alea_nuc_mg_elastic_material(const alea_nuc_multigroup_t* grid,
+    const alea_nuc_nuclide_t* const* nuclides, const double* number_densities,
+    size_t count, size_t order, size_t subdivisions, double* total, double* transfer);
+
 /** Forward scattering matrix element: σ_s(g_from → g_to) */
 double alea_nuc_mg_scatter(const alea_nuc_multigroup_t* mg, int g_from, int g_to);
 

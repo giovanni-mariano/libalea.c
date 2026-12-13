@@ -259,6 +259,7 @@ NUCDATA_OBJS = \
 	$(BUILD)\nucdata\angular.obj \
 	$(BUILD)\nucdata\energy_dist.obj \
 	$(BUILD)\nucdata\doppler.obj \
+	$(BUILD)\nucdata\elastic_angular.obj \
 	$(BUILD)\nucdata\multigroup.obj \
 	$(BUILD)\nucdata\material_bridge.obj
 
@@ -838,6 +839,9 @@ $(BUILD)\nucdata\energy_dist.obj: $(SRC)\nucdata\energy_dist.c dirs
 
 $(BUILD)\nucdata\doppler.obj: $(SRC)\nucdata\doppler.c dirs
 	$(CC) $(CFLAGS) $(INCLUDES) /c /Fo$(BUILD)\nucdata\ $(SRC)\nucdata\doppler.c
+
+$(BUILD)\nucdata\elastic_angular.obj: $(SRC)\nucdata\elastic_angular.c dirs
+	$(CC) $(CFLAGS) $(INCLUDES) /c /Fo$(BUILD)\nucdata\ $(SRC)\nucdata\elastic_angular.c
 
 $(BUILD)\nucdata\multigroup.obj: $(SRC)\nucdata\multigroup.c dirs
 	$(CC) $(CFLAGS) $(INCLUDES) /c /Fo$(BUILD)\nucdata\ $(SRC)\nucdata\multigroup.c

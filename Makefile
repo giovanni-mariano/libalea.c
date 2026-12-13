@@ -243,6 +243,7 @@ NUCDATA_SRCS = \
 	$(NUCDATA_DIR)/angular.c \
 	$(NUCDATA_DIR)/energy_dist.c \
 	$(NUCDATA_DIR)/doppler.c \
+	$(NUCDATA_DIR)/elastic_angular.c \
 	$(NUCDATA_DIR)/multigroup.c \
 	$(NUCDATA_DIR)/material_bridge.c
 

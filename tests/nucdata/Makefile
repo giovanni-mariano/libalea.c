@@ -48,7 +48,7 @@ NJOY_TEST59_DIR = njoy-test59
 NJOY_TEST25_DIR = njoy-test25
 
 # Test binaries
-TESTS = test_endfb80 test_fendl32c test_fendl_delayed_nubar test_eprdata12 test_eprdata14 test_eprdata25 test_photon_xs test_nucdata_integration test_thermal test_photon_production test_production_photon_angles test_production_urr test_urr_matrix test_temperature_mix test_photoatomic_relaxation
+TESTS = test_elastic_moments test_endfb80 test_fendl32c test_fendl_delayed_nubar test_eprdata12 test_eprdata14 test_eprdata25 test_photon_xs test_nucdata_integration test_thermal test_photon_production test_production_photon_angles test_production_urr test_urr_matrix test_temperature_mix test_photoatomic_relaxation
 BENCH = bench_load bench_transport
 
 # ============================================================================
@@ -244,6 +244,9 @@ test_nucdata_integration: test_nucdata_integration.c $(LIBS)
 
 test_thermal: test_thermal.c $(LIBS)
 	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $< $(LIBS)
+
+test_elastic_moments: test_elastic_moments.c ../../bin/libalea_transport.a $(LIBS)
+	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $< ../../bin/libalea_transport.a $(LIBS) -pthread
 
 test_photon_production: test_photon_production.c $(LIBS)
 	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $< $(LIBS)

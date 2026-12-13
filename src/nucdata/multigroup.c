@@ -127,6 +127,171 @@ static inline double weight(const alea_nuc_multigroup_t* mg, double E) {
     return default_weight(E, NULL);
 }
 
+/* The ACE angular sampler interpolates distributions by mixing adjacent
+ * incident-energy tables. Integrate both laws at the same incident energy. */
+static alea_error_t elastic_at_energy(const alea_nuc_nuclide_t* nuc,
+    const alea_nuc_multigroup_t* grid, size_t order, double energy,
+    double factor, double* row) {
+    const alea_nuc_angular_dist_t* angular = nuc->elastic_angular;
+    const alea_nuc_angular_point_t* point = NULL;
+    double fraction = 0;
+    if (angular) {
+        int lo = 0;
+        if (angular->n_energies > 1)
+            lo = alea_nuc_energy_lookup_trusted(angular->energy,
+                angular->n_energies, energy, &fraction);
+        point = &angular->data[lo];
+    }
+    if (fraction < 1) {
+        alea_error_t error = alea_nuc_elastic_project(point, nuc->awr, energy,
+            grid->bounds, grid->n_groups, order, factor * (1 - fraction), row);
+        if (error != ALEA_OK) return error;
+    }
+    if (fraction > 0)
+        return alea_nuc_elastic_project(point + 1, nuc->awr, energy,
+            grid->bounds, grid->n_groups, order, factor * fraction, row);
+    return ALEA_OK;
+}
+
+/* Subdivide at every cross-section and angular-law knot. Track the next
+ * moving low-energy edge of elastic scattering as it crosses group bounds. */
+static alea_error_t collapse_elastic_row(const alea_nuc_nuclide_t* nuc,
+    const alea_nuc_multigroup_t* grid, size_t g, size_t order, size_t subdivisions,
+    double density, double* row, double* total, double* transfer) {
+    static const double nodes[] = {
+        0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975362
+    };
+    static const double weights[] = {
+        0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763
+    };
+    const size_t groups = grid->n_groups;
+    const double upper = grid->bounds[g];
+    double lower = grid->bounds[g+1];
+    const alea_nuc_angular_dist_t* angular = nuc->elastic_angular;
+    int a = 0;
+    if (angular && angular->n_energies > 1)
+        a = alea_nuc_energy_lookup_trusted(angular->energy, angular->n_energies,
+                                           lower, NULL);
+    int i = alea_nuc_energy_lookup_trusted(nuc->energy, nuc->n_energies, lower, NULL);
+    double ratio = (nuc->awr - 1) / (nuc->awr + 1);
+    double alpha = ratio * ratio;
+    size_t edge = groups;
+    double fluence = 0, attenuation = 0;
+    memset(row, 0, (order+1)*groups*sizeof(*row));
+    while (lower < upper) {
+        double end = fmin(upper, nuc->energy[i+1]);
+        if (angular) {
+            while (a < angular->n_energies && angular->energy[a] <= lower) ++a;
+            if (a < angular->n_energies) end = fmin(end, angular->energy[a]);
+        }
+        if (alpha > 0) {
+            while (edge > g && grid->bounds[edge] / alpha <= lower) --edge;
+            if (edge > g) end = fmin(end, grid->bounds[edge] / alpha);
+        }
+        if (!grid->spectrum) {
+            if (lower < E_THERMAL) end = fmin(end, E_THERMAL);
+            if (lower < E_FISSION) end = fmin(end, E_FISSION);
+        }
+        double half = (end - lower) / (2.0 * subdivisions);
+        if (!(half > 0)) return ALEA_ERR_INVALID_ARG;
+        for (size_t panel = 0; panel < subdivisions; ++panel) {
+            double mid = lower + (2.0*panel + 1)*half;
+            for (size_t k = 0; k < 8; ++k) {
+                double energy = mid + (k < 4 ? -half : half)*nodes[k%4];
+                double spectrum = weight(grid, energy);
+                if (!isfinite(spectrum) || spectrum < 0) return ALEA_ERR_INVALID_ARG;
+                double w = half * weights[k%4] * spectrum;
+                if (w == 0) continue;
+                double f = (energy - nuc->energy[i]) / (nuc->energy[i+1] - nuc->energy[i]);
+                double elastic = (1-f)*nuc->sigma_elastic[i] + f*nuc->sigma_elastic[i+1];
+                fluence += w;
+                attenuation += w*((1-f)*nuc->sigma_total[i] + f*nuc->sigma_total[i+1]);
+                if (elastic > 0) {
+                    alea_error_t error = elastic_at_energy(nuc, grid, order, energy,
+                                                           w*elastic, row);
+                    if (error != ALEA_OK) return error;
+                }
+            }
+        }
+        lower = end;
+        if (lower == nuc->energy[i+1]) ++i;
+    }
+    if (!isfinite(fluence) || !isfinite(attenuation)) return ALEA_ERR_OVERFLOW;
+    if (!(fluence > 0)) return ALEA_ERR_INVALID_ARG;
+    total[g] += density * (attenuation / fluence);
+    if (!isfinite(total[g])) return ALEA_ERR_OVERFLOW;
+    for (size_t l = 0; l <= order; ++l) {
+        for (size_t h = 0; h < groups; ++h) {
+            size_t index = (l*groups + g)*groups + h;
+            transfer[index] += density * (row[l*groups + h] / fluence);
+            if (!isfinite(transfer[index])) return ALEA_ERR_OVERFLOW;
+        }
+    }
+    return ALEA_OK;
+}
+
+static alea_error_t validate_elastic_table(const alea_nuc_nuclide_t* nuc,
+    const alea_nuc_multigroup_t* grid) {
+    if (!nuc || nuc->particle != ALEA_NUC_PARTICLE_NEUTRON ||
+        !isfinite(nuc->awr) || nuc->awr <= 0 || nuc->n_energies < 2 ||
+        !nuc->energy || !nuc->sigma_total || !nuc->sigma_elastic)
+        return ALEA_ERR_INVALID_ARG;
+    if (grid->bounds[0] > nuc->energy[nuc->n_energies-1] ||
+        grid->bounds[grid->n_groups] < nuc->energy[0]) return ALEA_ERR_INVALID_ARG;
+    for (int i = 0; i < nuc->n_energies; ++i) {
+        if (!isfinite(nuc->energy[i]) || (i && nuc->energy[i] <= nuc->energy[i-1]) ||
+            !isfinite(nuc->sigma_total[i]) || !isfinite(nuc->sigma_elastic[i]) ||
+            nuc->sigma_elastic[i] < 0 || nuc->sigma_total[i] < nuc->sigma_elastic[i])
+            return ALEA_ERR_INVALID_ARG;
+    }
+    if (!alea_nuc_validate_angular_internal(nuc->elastic_angular))
+        return ALEA_ERR_INVALID_STATE;
+    return ALEA_OK;
+}
+
+alea_error_t alea_nuc_mg_elastic_material(const alea_nuc_multigroup_t* grid,
+    const alea_nuc_nuclide_t* const* nuclides, const double* number_densities,
+    size_t count, size_t order, size_t subdivisions, double* total, double* transfer) {
+    if (!grid || !grid->bounds || !nuclides || !number_densities || !total || !transfer)
+        return ALEA_ERR_NULL_ARG;
+    if (grid->n_groups <= 0 || !count || order > 32 || !subdivisions)
+        return ALEA_ERR_INVALID_ARG;
+    size_t groups = grid->n_groups;
+    if (groups > SIZE_MAX / sizeof(double) / (order+1) / groups)
+        return ALEA_ERR_OVERFLOW;
+    for (size_t g = 0; g <= groups; ++g)
+        if (!isfinite(grid->bounds[g]) || grid->bounds[g] < 0 ||
+            (g && grid->bounds[g] >= grid->bounds[g-1])) return ALEA_ERR_INVALID_ARG;
+    size_t entries = (order+1)*groups*groups;
+    double* attenuation = alea_nuc_calloc(groups, sizeof(double));
+    double* matrix = alea_nuc_calloc(entries, sizeof(double));
+    double* row = alea_nuc_malloc((order+1)*groups*sizeof(double));
+    alea_error_t error = ALEA_ERR_OUT_OF_MEMORY;
+    if (!attenuation || !matrix || !row) goto done;
+    for (size_t i = 0; i < count; ++i) {
+        if (!isfinite(number_densities[i]) || number_densities[i] < 0) {
+            error = ALEA_ERR_INVALID_ARG;
+            goto done;
+        }
+        error = validate_elastic_table(nuclides[i], grid);
+        if (error != ALEA_OK) goto done;
+        if (number_densities[i] == 0) continue;
+        for (size_t g = 0; g < groups; ++g) {
+            error = collapse_elastic_row(nuclides[i], grid, g, order, subdivisions,
+                                         number_densities[i], row, attenuation, matrix);
+            if (error != ALEA_OK) goto done;
+        }
+    }
+    memcpy(total, attenuation, groups*sizeof(double));
+    memcpy(transfer, matrix, entries*sizeof(double));
+    error = ALEA_OK;
+done:
+    free(row);
+    free(matrix);
+    free(attenuation);
+    return error;
+}
+
 void alea_nuc_mg_set_spectrum(alea_nuc_multigroup_t* mg, alea_nuc_spectrum_fn fn,
                               void* ctx) {
     if (!mg) return;
