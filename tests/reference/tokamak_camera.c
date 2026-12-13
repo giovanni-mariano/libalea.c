@@ -132,8 +132,62 @@ static double direct_score(cam_vec_t source, cam_vec_t disk) {
     return area*cosine/(4*pi*r2)*exp(-optical_depth(lengths, CAM_FAST));
 }
 
-static void secondary_scores(cam_vec_t source, cam_vec_t disk, uint64_t* rng,
-                             double scores[CAM_BINS]) {
+static cam_interval_t refined_interval(double coordinate, const double edges[],
+                                       size_t count, unsigned refine) {
+    size_t i = 0;
+    while (i + 2 < count && coordinate >= edges[i + 1]) ++i;
+
+    const double lo = edges[i], hi = edges[i + 1];
+    const double step = (hi - lo)/refine;
+    const unsigned sub = (unsigned)fmin(refine - 1, fmax(0.0, (coordinate - lo)/step));
+    return (cam_interval_t){lo + sub*step, sub + 1 == refine ? hi : lo + (sub + 1)*step};
+}
+
+static int projected_point(cam_vec_t collision, unsigned refine, uint64_t* rng, cam_vec_t* point) {
+    const double abs_y = fabs(collision.y);
+    const cam_interval_t x = refined_interval(collision.x, cam_x_edges,
+        sizeof cam_x_edges / sizeof *cam_x_edges, refine);
+    const cam_interval_t z = refined_interval(collision.z, cam_z_edges,
+        sizeof cam_z_edges / sizeof *cam_z_edges, refine);
+    cam_interval_t y = refined_interval(abs_y, cam_y_edges,
+        sizeof cam_y_edges / sizeof *cam_y_edges, refine);
+    if (refine == 2 && abs_y < cam_y_edges[1]) {
+        /* Match the RR cut that avoids an empty voxel inside each bore. */
+        y = abs_y < CAM_BORE ? (cam_interval_t){cam_y_edges[0], CAM_BORE}
+                            : (cam_interval_t){CAM_BORE, cam_y_edges[1]};
+    }
+
+    /* Each x bin is within one material. The two cylindrical exclusions are
+     * independent of x, so draw x after accepting the transverse point.
+     * Bound rejection in voxels with very little solid volume. */
+    for (unsigned attempt = 0; attempt < 65536; ++attempt) {
+        const double py = copysign(y.lo + (y.hi - y.lo)*uniform(rng), collision.y);
+        const double pz = z.lo + (z.hi - z.lo)*uniform(rng);
+        if (inside_bore(py, pz - CAM_OFFSET) || inside_bore(py, pz + CAM_OFFSET)) continue;
+        *point = (cam_vec_t){x.lo + (x.hi - x.lo)*uniform(rng), py, pz};
+        return 0;
+    }
+    return -1;
+}
+
+static double secondary_weight(cam_vec_t source, cam_vec_t point, double span, double cosine) {
+    const cam_vec_t incident = difference(point, source);
+    const double d2 = norm_squared(incident);
+    double lengths[2];
+    segment_lengths(source, incident, sqrt(d2), lengths);
+
+    /* The incident scalar flux kernel integrates all incoming directions.
+     * The backward ray samples disk area, cone solid angle, and distance. */
+    const double flux = exp(-optical_depth(lengths, CAM_FAST))/(4*pi*d2);
+    const double area = pi*CAM_DISK*CAM_DISK;
+    const double cone = 2*pi*(1 - CAM_MU);
+    return flux*span*area*cosine*cone/(4*pi);
+}
+
+/* Return the hit part, CAM_ALL for a miss, or -1 on projection failure. */
+static int secondary_scores(cam_vec_t source, cam_vec_t disk, uint64_t* rng,
+                            double point[CAM_BINS], unsigned refine, uint64_t* projection_rng,
+                            double projected[CAM_BINS]) {
     const double cosine = CAM_MU + (1 - CAM_MU)*uniform(rng);
     const double azimuth = 2*pi*uniform(rng);
     const double sine = sqrt((1 - cosine)*(1 + cosine));
@@ -141,30 +195,43 @@ static void secondary_scores(cam_vec_t source, cam_vec_t disk, uint64_t* rng,
 
     const double lo = (CAM_X - CAM_OUTER)/cosine;
     const double hi = fmin(CAM_FLIGHT, (CAM_X - CAM_INNER)/cosine);
-    if (lo >= hi) return;
+    if (lo >= hi) return CAM_ALL;
     const double s = lo + (hi - lo)*uniform(rng);
     const cam_vec_t collision = {disk.x + s*backward.x, disk.y + s*backward.y,
                                   disk.z + s*backward.z};
     if (fabs(collision.y) > CAM_Y || fabs(collision.z) > CAM_Z ||
         inside_bore(collision.y, collision.z - CAM_OFFSET) ||
-        inside_bore(collision.y, collision.z + CAM_OFFSET)) return;
+        inside_bore(collision.y, collision.z + CAM_OFFSET)) return CAM_ALL;
 
     const size_t material = collision.x < CAM_JOINT ? 0 : 1;
-    const cam_vec_t incident = difference(collision, source);
-    const double d2 = norm_squared(incident);
-    double in_lengths[2], out_lengths[2];
-    segment_lengths(source, incident, sqrt(d2), in_lengths);
+    const double weight = secondary_weight(source, collision, hi - lo, cosine);
+    double out_lengths[2];
     segment_lengths(disk, difference(collision, disk), s, out_lengths);
+    const double slow = exp(-optical_depth(out_lengths, CAM_SLOW));
+    const double gamma = exp(-optical_depth(out_lengths, CAM_GAMMA));
+    point[CAM_SLOW] = weight*cam_data[material].slow*slow;
+    point[CAM_GAMMA] = weight*cam_data[material].gamma*gamma;
 
-    /* Each history samples the normalized source volume once. The incident
-     * scalar flux kernel is integrated over all incoming directions. The
-     * backward ray samples disk area, cone solid angle, and distance. */
-    const double flux = exp(-optical_depth(in_lengths, CAM_FAST))/(4*pi*d2);
-    const double area = pi*CAM_DISK*CAM_DISK;
-    const double cone = 2*pi*(1 - CAM_MU);
-    const double weight = flux*(hi - lo)*area*cosine*cone/(4*pi);
-    scores[CAM_SLOW] = weight*cam_data[material].slow*exp(-optical_depth(out_lengths, CAM_SLOW));
-    scores[CAM_GAMMA] = weight*cam_data[material].gamma*exp(-optical_depth(out_lengths, CAM_GAMMA));
+    if (projected) {
+        cam_vec_t incident_point;
+        if (projected_point(collision, refine, projection_rng, &incident_point) != 0) return -1;
+        const double projected_weight = secondary_weight(source, incident_point, hi - lo, cosine);
+        projected[CAM_SLOW] = projected_weight*cam_data[material].slow*slow;
+        projected[CAM_GAMMA] = projected_weight*cam_data[material].gamma*gamma;
+    }
+    return material == 0 ? CAM_PANEL : CAM_COLLIMATOR;
+}
+
+static void update_stats(cam_stats_t* value, double score, size_t count) {
+    const double change = score - value->mean;
+    value->mean += change/count;
+    value->m2 += change*(score - value->mean);
+}
+
+static cam_estimate_t estimate(cam_stats_t value, size_t histories) {
+    return (cam_estimate_t){
+        value.mean, histories > 1 ? sqrt(value.m2/(histories - 1)/histories) : NAN
+    };
 }
 
 int cam_reference(size_t histories, uint64_t seed, cam_reference_t* result) {
@@ -178,22 +245,62 @@ int cam_reference(size_t histories, uint64_t seed, cam_reference_t* result) {
             const cam_vec_t disk = disk_point(channel, &rng);
             double scores[CAM_BINS] = {0};
             scores[CAM_FAST] = direct_score(source, disk);
-            secondary_scores(source, disk, &rng, scores);
+            secondary_scores(source, disk, &rng, scores, 0, NULL, NULL);
             for (size_t bin = 0; bin < CAM_BINS; ++bin) {
-                cam_stats_t* value = &stats[channel][bin];
-                const double change = scores[bin] - value->mean;
-                value->mean += change/(h + 1);
-                value->m2 += change*(scores[bin] - value->mean);
+                update_stats(&stats[channel][bin], scores[bin], h + 1);
             }
         }
     }
 
     for (size_t channel = 0; channel < CAM_CHANNELS; ++channel) {
         for (size_t bin = 0; bin < CAM_BINS; ++bin) {
-            const cam_stats_t value = stats[channel][bin];
-            result->bin[channel][bin] = (cam_estimate_t){
-                value.mean, histories > 1 ? sqrt(value.m2/(histories - 1)/histories) : NAN
-            };
+            result->bin[channel][bin] = estimate(stats[channel][bin], histories);
+        }
+    }
+    return 0;
+}
+
+int cam_projection(size_t histories, uint64_t seed, unsigned refine, cam_projection_t* result) {
+    if (!histories || !refine || !result) return -1;
+
+    uint64_t rng = seed;
+    /* Jump half the SplitMix64 period with its odd increment. Rejection draws
+     * stay separate from the source, disk and collision draws. */
+    uint64_t projection_rng = seed + UINT64_C(0x8000000000000000);
+    struct { cam_stats_t point, projected, delta; } stats[CAM_PARTS][CAM_CHANNELS][CAM_BINS] = {0};
+    for (size_t h = 0; h < histories; ++h) {
+        const cam_vec_t source = source_point(&rng);
+        for (size_t channel = 0; channel < CAM_CHANNELS; ++channel) {
+            const cam_vec_t disk = disk_point(channel, &rng);
+            double point[CAM_BINS] = {0}, projected[CAM_BINS] = {0};
+            const int hit = secondary_scores(source, disk, &rng, point, refine, &projection_rng,
+                                             projected);
+            if (hit < 0) return -1;
+
+            for (size_t part = 0; part < CAM_PARTS; ++part) {
+                const int in_part = part == CAM_ALL || part == (size_t)hit;
+                for (size_t bin = CAM_SLOW; bin < CAM_BINS; ++bin) {
+                    const double a = in_part ? point[bin] : 0.0;
+                    const double b = in_part ? projected[bin] : 0.0;
+                    update_stats(&stats[part][channel][bin].point, a, h + 1);
+                    update_stats(&stats[part][channel][bin].projected, b, h + 1);
+                    update_stats(&stats[part][channel][bin].delta, b - a, h + 1);
+                }
+            }
+        }
+    }
+
+    *result = (cam_projection_t){0};
+    for (size_t part = 0; part < CAM_PARTS; ++part) {
+        for (size_t channel = 0; channel < CAM_CHANNELS; ++channel) {
+            for (size_t bin = CAM_SLOW; bin < CAM_BINS; ++bin) {
+                result->point[part].bin[channel][bin] =
+                    estimate(stats[part][channel][bin].point, histories);
+                result->projected[part].bin[channel][bin] =
+                    estimate(stats[part][channel][bin].projected, histories);
+                result->delta[part].bin[channel][bin] =
+                    estimate(stats[part][channel][bin].delta, histories);
+            }
         }
     }
     return 0;

@@ -38,4 +38,17 @@ typedef struct { double mean, se; } cam_estimate_t;
 typedef struct { cam_estimate_t bin[CAM_CHANNELS][CAM_BINS]; } cam_reference_t;
 
 int cam_reference(size_t histories, uint64_t seed, cam_reference_t* result);
+static const double cam_x_edges[] = {CAM_INNER,4.75,CAM_JOINT,5.375,5.75,6.125,CAM_OUTER};
+static const double cam_y_edges[] = {0,.42,CAM_Y};
+static const double cam_z_edges[] = {-CAM_Z,-.85,-.45,0,.45,.85,CAM_Z};
+
+/* Compare pointwise and cell-averaged incident neutron flux with paired
+ * collision samples. Rows cover all solids, panel only, collimator only.
+ * refine subdivides each original x, |y| and z interval. At factor 2 the
+ * innermost |y| cut follows the bore radius to avoid empty bins. */
+enum { CAM_ALL, CAM_PANEL, CAM_COLLIMATOR, CAM_PARTS };
+typedef struct {
+    cam_reference_t point[CAM_PARTS], projected[CAM_PARTS], delta[CAM_PARTS];
+} cam_projection_t;
+int cam_projection(size_t histories, uint64_t seed, unsigned refine, cam_projection_t* result);
 #endif

@@ -123,4 +123,103 @@ TEST(reproducible_camera_rates_and_production_bounds) {
     }
 }
 
+TEST(projection_history_statistics_and_invalid_arguments) {
+    cam_projection_t first, both;
+    const uint64_t seed = 3;
+    ASSERT(cam_projection(0, seed, 2, &first) != 0);
+    ASSERT(cam_projection(1, seed, 0, &first) != 0);
+    ASSERT(cam_projection(1, seed, 2, NULL) != 0);
+    ASSERT_EQ(cam_projection(1, seed, 2, &first), 0);
+    ASSERT_EQ(cam_projection(2, seed, 2, &both), 0);
+    ASSERT(first.point[CAM_ALL].bin[CAM_UPPER][CAM_SLOW].mean > 0);
+    ASSERT(first.projected[CAM_ALL].bin[CAM_UPPER][CAM_SLOW].mean > 0);
+    ASSERT(both.delta[CAM_ALL].bin[CAM_UPPER][CAM_SLOW].se > 0);
+
+    for (size_t part = 0; part < CAM_PARTS; ++part) {
+        for (size_t channel = 0; channel < CAM_CHANNELS; ++channel) {
+            for (size_t bin = CAM_SLOW; bin < CAM_BINS; ++bin) {
+                const cam_estimate_t a = first.point[part].bin[channel][bin];
+                const cam_estimate_t b = first.projected[part].bin[channel][bin];
+                const cam_estimate_t d1 = first.delta[part].bin[channel][bin];
+                const cam_estimate_t d2 = both.delta[part].bin[channel][bin];
+                ASSERT(isnan(a.se) && isnan(b.se) && isnan(d1.se));
+                ASSERT(isfinite(d2.mean) && isfinite(d2.se));
+                ASSERT_NEAR(d1.mean, b.mean - a.mean, 1e-18);
+                /* With two observations, SE(mean) is half their difference.
+                 * Apply that identity to the paired differences directly. */
+                ASSERT_NEAR(d2.se, fabs(d2.mean - (b.mean - a.mean)), 1e-18);
+            }
+
+            /* A single collision has the same outgoing gamma/slow weight
+             * ratio for both incident points. */
+            const double a = first.point[part].bin[channel][CAM_SLOW].mean *
+                             first.projected[part].bin[channel][CAM_GAMMA].mean;
+            const double b = first.projected[part].bin[channel][CAM_SLOW].mean *
+                             first.point[part].bin[channel][CAM_GAMMA].mean;
+            ASSERT_NEAR(a, b, 1e-14*fabs(a));
+        }
+    }
+}
+
+TEST(projection_refinements_are_reproducible_and_close_by_part) {
+    const size_t histories = 8192;
+    const uint64_t seed = 911;
+    const unsigned refinements[] = {1, 2, 4, 8};
+    cam_reference_t baseline;
+    cam_projection_t coarse;
+    ASSERT_EQ(cam_reference(histories, seed, &baseline), 0);
+    ASSERT_EQ(cam_projection(histories, seed, 1, &coarse), 0);
+
+    for (size_t i = 0; i < sizeof refinements / sizeof *refinements; ++i) {
+        cam_projection_t result, repeat;
+        ASSERT_EQ(cam_projection(histories, seed, refinements[i], &result), 0);
+        ASSERT_EQ(cam_projection(histories, seed, refinements[i], &repeat), 0);
+        const cam_reference_t* series[] = {result.point, result.projected, result.delta};
+        const cam_reference_t* repeats[] = {repeat.point, repeat.projected, repeat.delta};
+
+        for (size_t channel = 0; channel < CAM_CHANNELS; ++channel) {
+            for (size_t bin = 0; bin < CAM_BINS; ++bin) {
+                if (bin != CAM_FAST) {
+                    const cam_estimate_t old = baseline.bin[channel][bin];
+                    const cam_estimate_t point = result.point[CAM_ALL].bin[channel][bin];
+                    ASSERT(point.mean == old.mean && point.se == old.se);
+                    if (i > 0) {
+                        ASSERT(result.projected[CAM_ALL].bin[channel][bin].mean !=
+                               coarse.projected[CAM_ALL].bin[channel][bin].mean);
+                    }
+                    for (size_t part = 0; part < CAM_PARTS; ++part) {
+                        const cam_estimate_t b = coarse.point[part].bin[channel][bin];
+                        const cam_estimate_t p = result.point[part].bin[channel][bin];
+                        const cam_estimate_t q = result.projected[part].bin[channel][bin];
+                        const cam_estimate_t d = result.delta[part].bin[channel][bin];
+                        ASSERT(p.mean == b.mean && p.se == b.se);
+                        ASSERT(p.mean > 0 && q.mean > 0);
+                        ASSERT_NEAR(d.mean, q.mean - p.mean, 1e-18);
+                    }
+                }
+
+                for (size_t kind = 0; kind < sizeof series / sizeof *series; ++kind) {
+                    for (size_t part = 0; part < CAM_PARTS; ++part) {
+                        const cam_estimate_t a = series[kind][part].bin[channel][bin];
+                        const cam_estimate_t b = repeats[kind][part].bin[channel][bin];
+                        ASSERT(a.mean == b.mean && a.se == b.se);
+                        if (bin == CAM_FAST) ASSERT(a.mean == 0.0 && a.se == 0.0);
+                        else ASSERT(isfinite(a.mean) && isfinite(a.se) && a.se > 0);
+                    }
+
+                    const cam_estimate_t total = series[kind][CAM_ALL].bin[channel][bin];
+                    const cam_estimate_t panel = series[kind][CAM_PANEL].bin[channel][bin];
+                    const cam_estimate_t collimator = series[kind][CAM_COLLIMATOR].bin[channel][bin];
+                    ASSERT_NEAR(total.mean, panel.mean + collimator.mean, 1e-18);
+                    /* Each history scores at most one part per channel, so
+                     * the uncentered panel-collimator cross term is zero. */
+                    const double part_variance = panel.se*panel.se + collimator.se*collimator.se;
+                    const double covariance = -panel.mean*collimator.mean/(histories - 1);
+                    ASSERT_NEAR(total.se*total.se, part_variance + 2*covariance, 1e-12*part_variance);
+                }
+            }
+        }
+    }
+}
+
 TEST_MAIN()

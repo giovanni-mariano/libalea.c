@@ -215,7 +215,10 @@ Use common group data to isolate transport error. Then proceed in this order.
 3. D026 compares a [two-channel toroidal source benchmark](../tests/integration/test_tokamak_camera.c)
    against independent Monte Carlo integration of direct and single-collision
    responses. A continuous-energy, multiple-scattering comparison remains open.
-4. D027 will reuse forward fields and tracks for multiple detector channels
+4. D026b separates [spatial averaging and sampling errors](tokamak_camera_convergence.pdf)
+   in the camera. Prioritize collimator refinement and independent chord sets
+   before relying on secondary rates.
+5. D027 will reuse forward fields and tracks for multiple detector channels
    and measured energy bins.
 
 The continuous-energy comparison remains necessary to quantify errors from

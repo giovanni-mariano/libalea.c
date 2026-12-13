@@ -685,3 +685,67 @@ these backgrounds quantitatively. The routine four-set, 32,768-chord test
 is for regression only. It has enough noise to reverse the ordering of the
 secondary signals. This comparison does not cover multiple collisions,
 continuous-energy data or full-machine geometry.
+
+## D026b Separate spatial averaging from chord and aperture sampling
+
+2026-12-13 · [Convergence plot](tokamak_camera_convergence.pdf) · [Study output](tokamak_camera_convergence.txt)
+
+Prioritize local refinement of the collimator and verify rates with independent
+chord sets. Retain the original aperture rule for this benchmark. Leave the
+production solver unchanged until the refined rates have tighter uncertainties.
+
+For each mesh, pair one million collision samples (seed 911) with a second
+evaluation of incident neutron flux at a uniform point in the same material
+region. Hold the outgoing path and detector weight fixed. Exclude both bores
+and use reflection symmetry in y. This isolates the effect of replacing
+pointwise flux by a region mean. The table gives the percentage of pointwise
+signal lost and the collimator share of that loss on the original mesh.
+
+| View and signal | Original | 2× | 4× | 8× | Collimator share |
+|---|---:|---:|---:|---:|---:|
+| Upper slow neutron | 6.25% | 3.17% | 1.12% | 0.39% | 75% |
+| Upper photon | 5.99% | 2.94% | 1.02% | 0.34% | 73% |
+| Lower slow neutron | 4.55% | 2.25% | 0.87% | 0.27% | 80% |
+| Lower photon | 4.41% | 2.09% | 0.79% | 0.23% | 78% |
+
+Factors apply in each coordinate. The 2× mesh has 576 material regions
+instead of 72 and moves the first |y| cut to the bore radius to avoid empty
+regions. The 4× and 8× calculations subdivide the original bins uniformly
+and use only the independent Monte Carlo integral.
+
+The single-collision model lets us integrate aperture weights once and fold
+them with the fast flux from each coupled Random Ray solve. The regression
+checks this calculation against the public solver. Rates below are per million
+source neutrons with one sampling standard error, using 262,144 chords per set.
+The first three columns use the original mesh.
+
+| View and signal | Mesh-averaged integral | 5 sets | 16 independent sets | 2× mesh, 5 sets |
+|---|---:|---:|---:|---:|
+| Upper slow neutron | 0.5550 ± 0.0019 | 0.5526 ± 0.0303 | 0.5472 ± 0.0119 | 0.5716 ± 0.0315 |
+| Upper photon | 1.1258 ± 0.0038 | 1.1206 ± 0.0588 | 1.1106 ± 0.0235 | 1.1588 ± 0.0604 |
+| Lower slow neutron | 0.4880 ± 0.0015 | 0.4681 ± 0.0115 | 0.5080 ± 0.0103 | 0.4748 ± 0.0128 |
+| Lower photon | 0.9900 ± 0.0031 | 0.9483 ± 0.0232 | 1.0295 ± 0.0204 | 0.9611 ± 0.0260 |
+
+Seeds 9001–9005 pair the original mesh at 32,768, 131,072 and 262,144 chords
+and the 2× mesh at the largest count. Doubling each of four aperture orders
+changed every secondary mean by less than 0.022%. The lower photon estimate
+moved from 4.2% below the original mesh integral to 4.0% above it with seeds
+9101–9116. Chord sampling therefore matters for interpreting the D026 gap.
+The refined five-set means all moved toward the pointwise rates. Their
+uncertainties still preclude a claim of full convergence. These results
+apply only to this synthetic single-collision geometry.
+
+Run the study from the repository root or use the saved output as the first
+argument of the plotting command to regenerate the figure directly.
+
+```sh
+make bin/tests/integration/test_tokamak_camera
+ALEA_CAMERA_STUDY=1 ALEA_HIER_MEMORY_RESERVE_MB=96 bin/tests/integration/test_tokamak_camera camera_convergence > /tmp/camera-study.log
+python3 tests/reference/plot_camera_convergence.py /tmp/camera-study.log plan/tokamak_camera_convergence
+```
+
+MC rows give mesh factor, component (all, panel, collimator), channel, bin,
+then mean and standard error pairs for pointwise, averaged and averaged minus
+pointwise rates. RR rows give mesh factor, chords, aperture factor, sets,
+channel, bin, mean and standard error. Channels start at zero for upper and
+one for lower. Bins 0, 1 and 2 denote fast neutrons, slow neutrons and photons.
