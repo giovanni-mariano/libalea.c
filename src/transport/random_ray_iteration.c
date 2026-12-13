@@ -12,23 +12,26 @@
 /* For each angular degree, apply the same energy transfer to all 2l+1
  * components. The real basis includes the Legendre reconstruction factor. */
 static void build_source(const alea_random_ray_problem_t* problem, size_t moments,
-                         const double* field, double* source) {
+                         const double* field, const double* detector, double* source) {
     const size_t groups = problem->n_groups;
     for (size_t r = 0; r < problem->region_count; ++r) {
         const double* transfer = problem->materials[r].transfer;
         for (size_t g = 0; g < groups; ++g) {
             double* out = source + (r*groups + g)*moments;
             memset(out, 0, moments * sizeof(double));
-            out[0] = problem->source[r*groups + g];
+            if (!detector) out[0] = problem->source[r*groups + g];
             if (!transfer) continue;
             for (size_t h = 0; h < groups; ++h) {
                 size_t entry = problem->adjoint ? g*groups + h : h*groups + g;
-                const double* in = field + (r*groups + h)*moments;
+                size_t base = (r*groups + h)*moments;
                 for (size_t l = 0; l <= problem->order; ++l) {
                     double coefficient = transfer[l*groups*groups + entry];
                     if (coefficient == 0) continue;
-                    for (size_t m = l*l; m < (l+1)*(l+1); ++m)
-                        out[m] += coefficient * in[m];
+                    for (size_t m = l*l; m < (l+1)*(l+1); ++m) {
+                        double value = field[base + m];
+                        if (detector) value += detector[base + m];
+                        out[m] += coefficient * value;
+                    }
                 }
             }
         }
@@ -53,9 +56,7 @@ static double sweep(const alea_rr_tracks_t* tracks, const alea_random_ray_proble
                 size_t r = tracks->region_indices[j];
                 size_t base = (r*problem->n_groups + g)*moments;
                 const double* total = problem->materials[r].total;
-                double directional = 0;
-                for (size_t m = 0; m < moments; ++m)
-                    directional += basis[m] * source[base + m];
+                double directional = alea_rr_directional(source + base, basis, moments);
                 alea_characteristic_result_t segment = alea_characteristic_integrate(
                     incoming, directional, total ? total[g] : 0, tracks->lengths[j]);
                 if (!isfinite(segment.outgoing) || !isfinite(segment.integral)) return NAN;
@@ -71,7 +72,8 @@ static double sweep(const alea_rr_tracks_t* tracks, const alea_random_ray_proble
 
 alea_error_t alea_rr_iterate(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t* problem, size_t max_iterations,
-    double tolerance, double* flux, double* volumes, alea_random_ray_result_t* result) {
+    double tolerance, double* flux, double* volumes, alea_random_ray_result_t* result,
+    const double* detector, double* final_source) {
     const size_t groups = problem->n_groups;
     const size_t regions = problem->region_count;
     const size_t moments = (problem->order+1)*(problem->order+1);
@@ -105,7 +107,11 @@ alea_error_t alea_rr_iterate(const alea_rr_tracks_t* tracks,
     }
 
     for (size_t i = 0; i < max_iterations; ++i) {
-        build_source(problem, moments, field, source);
+        if (alea_interrupted()) {
+            error = ALEA_ERR_INTERRUPTED;
+            goto done;
+        }
+        build_source(problem, moments, field, detector, source);
         memset(integrals, 0, entries * sizeof(double));
         double outgoing = sweep(tracks, problem, moments, source, integrals);
         if (!isfinite(outgoing)) goto done;
@@ -146,6 +152,8 @@ alea_error_t alea_rr_iterate(const alea_rr_tracks_t* tracks,
     }
     if (!isfinite(report.emission) || !isfinite(report.absorption) ||
         !isfinite(report.leakage)) goto done;
+    if (final_source && report.converged)
+        build_source(problem, moments, field, detector, final_source);
     *result = report;
     error = ALEA_OK;
 done:

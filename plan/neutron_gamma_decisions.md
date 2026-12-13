@@ -223,3 +223,35 @@ The [analytic tests](../tests/integration/test_direct_green.c) cover a vacuum
 cone, a shielding slab, an off-axis source and self-attenuation. Increasing
 direction cosine bins from 8 to 128 reduced relative slab response error
 from 1.63e-4 to 6.36e-7. This row represents only the uncollided component.
+
+## D016 Scattered response and integrated contribution
+
+2026-12-13 · Implemented in phase 4
+
+[alea_detector_response](../include/alea_diagnostics.h) uses one fixed set
+of global chords for both solves. The aperture quadrature projects uncollided
+importance into angular moments $b$ using the physical incoming direction.
+Normalize $b$ by the sampled cell volumes, including in non-emitting cells.
+With $H$ the global sweep and $K$ the forward transfer operator, the scattered
+importance solves $z=H^\dagger K^\dagger(b+z)$. Multiply its scalar component
+by sampled volume and divide by the supplied source volume to obtain the
+scattered row. Fold both rows with total emission rates.
+
+The forward aperture sweep computes the count rate independently from the
+converged emission and scattering source. The specified aperture trace length
+limits the final free flight. Keep the sampled aperture paths inside the
+global sphere and test the sensitivity to this cutoff.
+
+The integrated contribution is the negative rate derivative with respect to
+local absorption at fixed transfer. Add the final-flight product on aperture
+tracks to the [paired global sweep](../src/transport/paired_sweep.c) with
+adjoint source $K^\dagger(b+z)$. The global replay stores one track's forward
+segment states at a time. The product integral uses the same physical
+direction on each segment and has units of counts cm/s.
+
+The [split-sphere tests](../tests/integration/test_detector_response.c)
+check rate closure, signed P1 transfer, zero scattering, a passive scatterer,
+iteration limits and four independent cell-group absorption perturbations.
+These checks use fixed tracks and synthetic coefficients. Sampling error,
+region refinement and agreement with independent continuous-energy transport
+remain separate validation tasks.

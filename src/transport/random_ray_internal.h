@@ -14,8 +14,22 @@ typedef struct {
     const double* directions; /* physical forward directions, packed XYZ */
 } alea_rr_tracks_t;
 
+typedef alea_error_t (*alea_rr_solve_fn)(const alea_rr_tracks_t*,
+    const alea_random_ray_problem_t*, const alea_random_ray_options_t*, void*);
+
+alea_error_t alea_rr_with_tracks(alea_system_t* sys,
+    const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
+    alea_rr_solve_fn solve, void* context);
+
+alea_error_t alea_rr_pair(const alea_rr_tracks_t* tracks,
+    const alea_random_ray_problem_t* problem, const double* forward_source,
+    const double* adjoint_source, double* contribution);
+
+/* Optional detector moments are uncollided importance per sampled volume.
+ * Optional final_source receives all directional source coefficients. */
 alea_error_t alea_rr_iterate(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t* problem, size_t max_iterations,
-    double tolerance, double* flux, double* volumes, alea_random_ray_result_t* result);
+    double tolerance, double* flux, double* volumes, alea_random_ray_result_t* result,
+    const double* detector, double* final_source);
 
 #endif

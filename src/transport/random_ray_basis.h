@@ -59,4 +59,13 @@ static inline void alea_rr_basis(const double direction[3], size_t order, double
     }
 }
 
+/* Reconstruct a directional source from one region and group. */
+static inline double alea_rr_directional(const double* source, const double* basis,
+                                         size_t moments) {
+    double value = 0;
+    for (size_t m = 0; m < moments; ++m)
+        value += basis[m] * source[m];
+    return value;
+}
+
 #endif

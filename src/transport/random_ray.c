@@ -79,8 +79,7 @@ static alea_error_t sample_chords(const alea_random_ray_options_t* options,
  * chord before iterating and require continuous coverage, including void. */
 static alea_error_t solve_tracks(alea_system_t* sys, const alea_raycast_batch_result_t* batch,
     const double* chords, const double* directions, const alea_random_ray_options_t* options,
-    const alea_random_ray_problem_t* problem, double* flux, double* volumes,
-    alea_random_ray_result_t* result) {
+    const alea_random_ray_problem_t* problem, alea_rr_solve_fn solve, void* context) {
     size_t n = alea_raycast_batch_segment_count(batch);
     if (!n) return ALEA_ERR_INVALID_STATE;
     if (n > SIZE_MAX / sizeof(double) || n > SIZE_MAX / sizeof(size_t))
@@ -124,8 +123,7 @@ static alea_error_t solve_tracks(alea_system_t* sys, const alea_raycast_batch_re
         .region_indices = indices, .lengths = lengths,
         .weight = pi * options->radius * options->radius / options->ray_count
     };
-    error = alea_rr_iterate(&tracks, problem, options->max_iterations,
-                            options->tolerance, flux, volumes, result);
+    error = solve(&tracks, problem, options, context);
 done:
     free(lengths);
     free(indices);
@@ -133,19 +131,10 @@ done:
     return error;
 }
 
-alea_error_t alea_random_ray_multigroup(alea_system_t* sys,
+alea_error_t alea_rr_with_tracks(alea_system_t* sys,
     const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
-    double* flux, double* volumes, alea_random_ray_result_t* result) {
-    if (result) *result = (alea_random_ray_result_t){0};
-    if (!sys || !problem || !options || !flux || !volumes || !result)
-        return ALEA_ERR_NULL_ARG;
-    size_t count = problem->region_count;
+    alea_rr_solve_fn solve, void* context) {
     size_t groups = problem->n_groups;
-    if (!groups || !count || count != alea_cell_count(sys)) return ALEA_ERR_INVALID_ARG;
-    if (count > SIZE_MAX / sizeof(double) / groups ||
-        groups > SIZE_MAX / sizeof(double) / groups) return ALEA_ERR_OVERFLOW;
-    memset(flux, 0, count * groups * sizeof(*flux));
-    memset(volumes, 0, count * sizeof(*volumes));
     if (!problem->materials || !problem->source) return ALEA_ERR_NULL_ARG;
     if (problem->order > ALEA_RANDOM_RAY_MAX_ORDER ||
         (problem->adjoint != 0 && problem->adjoint != 1)) return ALEA_ERR_INVALID_ARG;
@@ -178,9 +167,41 @@ alea_error_t alea_random_ray_multigroup(alea_system_t* sys,
         error = ALEA_ERR_INVALID_STATE;
     if (error == ALEA_OK)
         error = solve_tracks(sys, batch, chords, directions, options, problem,
-                             flux, volumes, result);
+                             solve, context);
     alea_raycast_batch_result_destroy(batch);
     free(origins);
+    return error;
+}
+
+typedef struct {
+    double* flux;
+    double* volumes;
+    alea_random_ray_result_t* result;
+} rr_outputs_t;
+
+static alea_error_t solve_flux(const alea_rr_tracks_t* tracks,
+    const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
+    void* context) {
+    rr_outputs_t* out = context;
+    return alea_rr_iterate(tracks, problem, options->max_iterations, options->tolerance,
+                           out->flux, out->volumes, out->result, NULL, NULL);
+}
+
+alea_error_t alea_random_ray_multigroup(alea_system_t* sys,
+    const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
+    double* flux, double* volumes, alea_random_ray_result_t* result) {
+    if (result) *result = (alea_random_ray_result_t){0};
+    if (!sys || !problem || !options || !flux || !volumes || !result)
+        return ALEA_ERR_NULL_ARG;
+    size_t count = problem->region_count;
+    size_t groups = problem->n_groups;
+    if (!groups || !count || count != alea_cell_count(sys)) return ALEA_ERR_INVALID_ARG;
+    if (count > SIZE_MAX / sizeof(double) / groups ||
+        groups > SIZE_MAX / sizeof(double) / groups) return ALEA_ERR_OVERFLOW;
+    memset(flux, 0, count * groups * sizeof(*flux));
+    memset(volumes, 0, count * sizeof(*volumes));
+    rr_outputs_t outputs = {flux, volumes, result};
+    alea_error_t error = alea_rr_with_tracks(sys, problem, options, solve_flux, &outputs);
     if (error != ALEA_OK) {
         memset(flux, 0, count * groups * sizeof(*flux));
         memset(volumes, 0, count * sizeof(*volumes));

@@ -1,0 +1,98 @@
+// SPDX-FileCopyrightText: 2026 Giovanni MARIANO
+// SPDX-License-Identifier: MPL-2.0
+
+#include "random_ray_internal.h"
+#include "characteristic.h"
+#include "characteristic_product.h"
+#include "random_ray_basis.h"
+
+#include <math.h>
+#include <stdlib.h>
+
+typedef struct {
+    double incoming;
+    double source;
+} forward_segment_t;
+
+static alea_error_t pair_group(const alea_rr_tracks_t* tracks,
+    const alea_random_ray_problem_t* problem, size_t begin, size_t end, size_t g,
+    const double* basis, size_t moments, const double* forward_source,
+    const double* adjoint_source, forward_segment_t* forward, double* contribution) {
+    double incoming = 0;
+    for (size_t j = begin; j < end; ++j) {
+        if ((j - begin) % 256 == 0 && alea_interrupted()) return ALEA_ERR_INTERRUPTED;
+        const size_t r = tracks->region_indices[j];
+        const size_t index = r*problem->n_groups + g;
+        const double* total = problem->materials[r].total;
+        const double sigma = total ? total[g] : 0;
+        const double length = tracks->lengths[j];
+
+        const double source = alea_rr_directional(forward_source + index*moments, basis, moments);
+        if (!isfinite(source)) return ALEA_ERR_OVERFLOW;
+        forward[j - begin] = (forward_segment_t){incoming, source};
+        incoming = alea_characteristic_integrate(incoming, source, sigma, length).outgoing;
+        if (!isfinite(incoming)) return ALEA_ERR_OVERFLOW;
+    }
+
+    /* Adjoint inflow is at the forward segment exit. Reuse the physical
+     * direction's basis so odd moments have the same sign in both sweeps. */
+    incoming = 0;
+    for (size_t j = end; j > begin;) {
+        if ((end - j) % 256 == 0 && alea_interrupted()) return ALEA_ERR_INTERRUPTED;
+        --j;
+        const size_t r = tracks->region_indices[j];
+        const size_t index = r*problem->n_groups + g;
+        const double* total = problem->materials[r].total;
+        const double sigma = total ? total[g] : 0;
+        const double length = tracks->lengths[j];
+        const double source = alea_rr_directional(adjoint_source + index*moments, basis, moments);
+        if (!isfinite(source)) return ALEA_ERR_OVERFLOW;
+        const forward_segment_t entry = forward[j - begin];
+        const double product = alea_characteristic_product(entry.incoming, entry.source,
+            incoming, source, sigma, length);
+        const double updated = contribution[index] + tracks->weight * product;
+        incoming = alea_characteristic_integrate(incoming, source, sigma, length).outgoing;
+        if (!isfinite(updated) || !isfinite(incoming)) return ALEA_ERR_OVERFLOW;
+        contribution[index] = updated;
+    }
+    return ALEA_OK;
+}
+
+/* A failed replay can leave partial scores in contribution. */
+alea_error_t alea_rr_pair(const alea_rr_tracks_t* tracks,
+    const alea_random_ray_problem_t* problem, const double* forward_source,
+    const double* adjoint_source, double* contribution) {
+    const size_t groups = problem->n_groups;
+    const size_t moments = (problem->order+1)*(problem->order+1);
+    /* The track builder has already validated the ranges and region IDs. */
+    size_t max_segments = 0;
+    for (size_t ray = 0; ray < tracks->ray_count; ++ray) {
+        size_t count = tracks->offsets[ray+1] - tracks->offsets[ray];
+        if (count > max_segments) max_segments = count;
+    }
+    if (max_segments > SIZE_MAX / sizeof(forward_segment_t)) return ALEA_ERR_OVERFLOW;
+    forward_segment_t* forward = malloc(max_segments * sizeof(*forward));
+    if (!forward) return ALEA_ERR_OUT_OF_MEMORY;
+
+    double basis[(ALEA_RANDOM_RAY_MAX_ORDER+1)*(ALEA_RANDOM_RAY_MAX_ORDER+1)];
+    basis[0] = 1;
+    alea_error_t error = ALEA_OK;
+    for (size_t ray = 0; ray < tracks->ray_count; ++ray) {
+        if (alea_interrupted()) {
+            error = ALEA_ERR_INTERRUPTED;
+            goto done;
+        }
+        const size_t begin = tracks->offsets[ray], end = tracks->offsets[ray+1];
+        if (begin == end) continue;
+        if (problem->order)
+            alea_rr_basis(tracks->directions + 3*ray, problem->order, basis);
+        for (size_t g = 0; g < groups; ++g) {
+            error = pair_group(tracks, problem, begin, end, g, basis, moments,
+                               forward_source, adjoint_source, forward, contribution);
+            if (error != ALEA_OK) goto done;
+        }
+    }
+done:
+    free(forward);
+    return error;
+}

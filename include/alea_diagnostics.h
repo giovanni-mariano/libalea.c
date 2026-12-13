@@ -5,6 +5,7 @@
 
 #include "alea.h"
 #include "alea_multigroup.h"
+#include "alea_random_ray.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -41,6 +42,33 @@ typedef struct {
  */
 alea_error_t alea_direct_green_row(alea_system_t* sys,
     const alea_direct_problem_t* problem, double* row);
+
+typedef struct {
+    alea_random_ray_result_t forward, adjoint;
+    double rate; /* counts/s from the forward aperture sweep */
+} alea_detector_result_t;
+
+/** Compute a detector row and the integrated angular flux-importance product.
+ * Supply the forward transfer blocks described in alea_random_ray_problem_t.
+ * The aperture and all traced aperture segments must lie inside the Random
+ * Ray sphere. max_distance limits the final free flight to the aperture.
+ *
+ * Arrays use [cell index][group]. source is isotropic emission density
+ * (particles/cm^3/s), zero in cells with zero scoring volume. direct and
+ * scattered are counts per emitted particle. Multiply each by source and
+ * the supplied cell volume and sum to recover rate at convergence.
+ * contribution is integrated over the cell, in counts cm/s. A local increase
+ * in absorption by delta cm^-1 changes rate by -contribution * delta to
+ * first order at fixed scattering. This includes non-emitting cells.
+ *
+ * All arrays are required, borrowed and disjoint. Check both convergence
+ * flags before using results. On an iteration limit the call returns ALEA_OK
+ * with the incomplete solve flagged and output arrays cleared.
+ */
+alea_error_t alea_detector_response(alea_system_t* sys,
+    const alea_direct_problem_t* detector, size_t order, const double* source,
+    const alea_random_ray_options_t* options, double* direct, double* scattered,
+    double* contribution, alea_detector_result_t* result);
 
 #ifdef __cplusplus
 }

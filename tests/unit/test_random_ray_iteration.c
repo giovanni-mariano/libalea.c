@@ -22,7 +22,7 @@ static alea_error_t iterate_mono(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t problem = {
         .region_count = count, .n_groups = 1, .materials = materials, .source = source
     };
-    return alea_rr_iterate(tracks, &problem, limit, tolerance, flux, volumes, result);
+    return alea_rr_iterate(tracks, &problem, limit, tolerance, flux, volumes, result, NULL, NULL);
 }
 
 TEST(random_ray_opposite_chords_p1_downscatter) {
@@ -50,7 +50,7 @@ TEST(random_ray_opposite_chords_p1_downscatter) {
     for (int adjoint = 0; adjoint <= 1; ++adjoint) {
         problem.adjoint = adjoint;
         if (adjoint) problem.source = (const double[]){0, 1};
-        ASSERT_EQ(alea_rr_iterate(&tracks, &problem, 5, 1e-12, flux, &volume, &result),
+        ASSERT_EQ(alea_rr_iterate(&tracks, &problem, 5, 1e-12, flux, &volume, &result, NULL, NULL),
                   ALEA_OK);
         ASSERT(result.converged);
         ASSERT_NEAR(flux[adjoint], scalar, 1e-14);
