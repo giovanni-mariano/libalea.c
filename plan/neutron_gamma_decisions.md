@@ -474,3 +474,63 @@ reciprocity across a vacuum source and converting shell. The
 interface for both the rate and absorption perturbations. These tests
 cover one-way prompt coupling. Photonuclear feedback would invalidate the
 two-stage solve. An independent tokamak diagnostic benchmark remains open.
+
+## D023 Independent multigroup particle histories for a spherical benchmark
+
+2026-12-13 · Phase 5 transport comparison · Follows D022
+
+No precomputed reference is required. The [test-only Monte Carlo solver](../tests/reference/mg_sphere.c)
+samples uniform isotropic births, flights and collisions in concentric
+spherical shells. It uses analytic intersections, a separate random stream
+and a transparent one-sided disk. At a collision it samples one outgoing
+group in proportion to its P0 production and multiplies the weight by the
+sum of retained production coefficients divided by incident attenuation.
+The weight can exceed one. Exceeding the collision limit fails the run.
+For linear angular densities require three times the absolute first moment
+to be at most the zeroth moment. Higher angular orders remain open.
+
+Score track length divided by physical volume for scalar flux. Count accepted
+crossings within the last-flight distance, including distance across shell
+interfaces. Estimate standard errors from complete source histories. Score
+total counts within each history to retain covariance between direct and
+collided counts. A single history has undefined standard error (NaN).
+
+The [comparison](../tests/integration/test_mg_reference.c) uses a uniform
+source of one neutron per cubic centimetre per second in a 2 cm radius
+sphere. The neutron group only converts or disappears. The photon group
+can scatter. All direct counts are neutrons and all collided counts are
+photons. This separates the components in a single run. A separate signed
+P1 conversion check compares the change in mean photon path length with a
+chord integral. The comparison between solvers uses P0 because full shells
+average away the radial first angular moment.
+
+Run the comparison with the normal test suite or build and execute
+`bin/tests/integration/test_mg_reference`. The optional NumPy command
+`python3 tests/reference/radial_check.py` reproduces the deterministic targets
+by direct quadrature and a radial linear solve. The test allows five combined
+standard errors plus 1% for source discretization and aperture quadrature.
+It also checks each method against the radial targets independently.
+
+The fixed-seed run used one million source histories and four independent
+sets of 8,192 chords per mesh. The ± values below are standard errors of
+the mean. The radial values use quadrature order 64.
+
+| Observable | Particle histories | Random Ray, 10 shells | Radial integral |
+| --- | ---: | ---: | ---: |
+| Mean neutron flux (particles/cm²/s) | 0.710424 ± 0.000636 | 0.710373 ± 0.000041 | 0.710610 |
+| Mean photon flux (particles/cm²/s) | 0.893220 ± 0.000983 | 0.889489 ± 0.000435 | 0.892673 |
+| Direct rate (counts/s) | 0.386173 ± 0.003577 | 0.387306 | 0.387306 |
+| Secondary gamma rate (counts/s) | 0.564860 ± 0.004337 | 0.561505 ± 0.000007 | 0.563118 |
+| Total rate (counts/s) | 0.951033 ± 0.005603 | 0.948811 ± 0.000007 | 0.950424 |
+
+One shell gave 0.433575 secondary counts/s, 23% below radial quadrature.
+Ten shells reduced that discrepancy to 0.29%. The remaining difference
+still exceeds the estimated chord sampling error. Repeating seeds alone
+cannot measure this bias. A separate refinement run with 32,768 chords
+per seed (3001 and 3002) gave mean secondary rates of 0.544796, 0.558627,
+0.562024 and 0.562850 counts/s for 3, 6, 12 and 24 shells respectively.
+This motivates source mesh refinement in D024.
+
+The sphere isolates spatial and sampling errors for identical synthetic
+group data. It does not validate evaluated nuclear data, toroidal geometry,
+or a collimated tokamak camera.

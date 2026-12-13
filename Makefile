@@ -927,6 +927,11 @@ else
 endif
 
 # Unit tests
+# Independent multigroup reference, linked only into its two tests.
+MG_REFERENCE_TESTS = $(BIN_DIR)/tests/unit/test_mg_sphere$(EXEEXT) \
+                     $(BIN_DIR)/tests/integration/test_mg_reference$(EXEEXT)
+$(MG_REFERENCE_TESTS): $(TEST_DIR)/reference/mg_sphere.c $(TEST_DIR)/reference/mg_sphere.h
+
 $(BIN_DIR)/tests/unit/test_characteristic_product$(EXEEXT): $(TRANSPORT_DIR)/characteristic_product.h
 
 $(BIN_DIR)/tests/unit/test_aperture_quadrature$(EXEEXT): $(TRANSPORT_DIR)/aperture_quadrature.h
@@ -938,7 +943,7 @@ $(BIN_DIR)/tests/integration/test_characteristic_tracks$(EXEEXT): $(TRANSPORT_DI
 
 $(BIN_DIR)/tests/unit/%$(EXEEXT): $(UNIT_TEST_DIR)/%.c $(LIB_CORE) $(LIB_MCNP) $(LIB_OPENMC) $(LIB_ALEA_XML) $(LIB_SERPENT) $(LIB_TRANSPORT) $(LIB_NUCDATA) | $(BIN_DIR)/tests/unit
 	@echo "LD  $@"
-	@$(CC) $(TEST_CFLAGS) $(TEST_INCLUDES) $< $(TEST_LIBS) $(LDFLAGS) -o $@
+	@$(CC) $(TEST_CFLAGS) $(TEST_INCLUDES) $(filter %.c,$^) $(TEST_LIBS) $(LDFLAGS) -o $@
 
 mesh-benchmark: $(LIB_CORE) | $(BIN_DIR)
 	@echo "LD  $(BIN_DIR)/mesh_sampling_benchmark$(EXEEXT)"
@@ -966,7 +971,7 @@ test-geometry-queries: $(BIN_DIR)/tests/unit/test_torus_elliptical$(EXEEXT) $(BI
 # Integration tests
 $(BIN_DIR)/tests/integration/%$(EXEEXT): $(INTEGRATION_TEST_DIR)/%.c $(LIB_CORE) $(LIB_MCNP) $(LIB_OPENMC) $(LIB_ALEA_XML) $(LIB_SERPENT) $(LIB_TRANSPORT) $(LIB_NUCDATA) | $(BIN_DIR)/tests/integration
 	@echo "LD  $@"
-	@$(CC) $(TEST_CFLAGS) $(TEST_INCLUDES) $< $(TEST_LIBS) $(LDFLAGS) -o $@
+	@$(CC) $(TEST_CFLAGS) $(TEST_INCLUDES) $(filter %.c,$^) $(TEST_LIBS) $(LDFLAGS) -o $@
 
 # ============================================================================
 # Run Tests

@@ -201,3 +201,23 @@ wall time and peak memory. Use absolute errors for near-zero coefficients.
 Separate multigroup modeling error from transport discretization error by
 first comparing solutions with identical multigroup data. Set tolerances per
 diagnostic and benchmark before evaluating full-machine performance.
+
+### Next validation milestones
+
+Start with the independent [multigroup sphere reference](../tests/reference/mg_sphere.h)
+and [radial quadrature](../tests/reference/radial_check.py) in D023.
+Use common group data to isolate transport error. Then proceed in this order.
+
+1. D024 will separate the source mesh from material cells. Keep region
+   identities stable through forward, adjoint and aperture sweeps.
+2. D025 will estimate uncertainty across independent chord sets, including
+   correlations between Green coefficients used in the same folded rate.
+3. D026 will compare a simplified tokamak camera against independent particle
+   transport. The spherical reference needs a geometry extension or a separate
+   comparator for this step.
+4. D027 will reuse forward fields and tracks for multiple detector channels
+   and measured energy bins.
+
+The continuous-energy comparison remains necessary to quantify errors from
+the energy groups and reaction data. Full-machine geometry support and
+an E-lite comparison follow the simplified camera.
