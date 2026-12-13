@@ -720,6 +720,55 @@ alea_error_t alea_nuc_mg_elastic_material(const alea_nuc_multigroup_t* grid,
     const alea_nuc_nuclide_t* const* nuclides, const double* number_densities,
     size_t count, size_t order, size_t subdivisions, double* total, double* transfer);
 
+/** Same contract as alea_nuc_mg_elastic_material, adding single-neutron
+ * inelastic channels MT=51..91 (or MT=4 when no active partials exist).
+ * Isolated ACE law 3 levels use deterministic angular quadrature. Other
+ * distributions use samples_per_energy > 0 joint draws per active reaction
+ * and incident quadrature node. Check both seed and subdivision convergence.
+ * Outgoing bins include the lower edge and the grid includes its upper edge.
+ * Multiplying reactions remain removal. Use a separate seed for transport.
+ */
+alea_error_t alea_nuc_mg_scattering_material(const alea_nuc_multigroup_t* grid,
+    const alea_nuc_nuclide_t* const* nuclides, const double* number_densities,
+    size_t count, size_t order, size_t subdivisions, size_t samples_per_energy,
+    uint64_t seed, double* total, double* transfer);
+
+/** Collapse non-fission neutron production using the grid, units, sampling
+ * and storage conventions of alea_nuc_mg_scattering_material. Weight each
+ * outgoing neutron distribution by the reaction cross section times its
+ * mean yield. The attenuation total counts the incident collision once.
+ * excess[G] in 1/cm is the fluence average of sum_r sigma_r max(yield_r-1,0)
+ * before the outgoing energy cutoff. Transfer row sums may exceed total.
+ * Use the production variants of the random-ray and detector solvers.
+ * Supports fixed ACE yields 1..4 and tabulated yields. Active fission and
+ * unsupported emission laws fail the call. Outputs are disjoint and updated
+ * only on success. Use identical generated data for forward and adjoint.
+ */
+alea_error_t alea_nuc_mg_production_material(const alea_nuc_multigroup_t* grid,
+    const alea_nuc_nuclide_t* const* nuclides, const double* number_densities,
+    size_t count, size_t order, size_t subdivisions, size_t samples_per_energy,
+    uint64_t seed, double* total, double* transfer, double* excess);
+
+/** Prompt neutron-induced photon production in 1/cm for a mixture.
+ * Use the same incident grid, weighting, number densities (atoms/barn-cm),
+ * quadrature and sampling conventions as alea_nuc_mg_production_material.
+ * Only descending MeV bounds are used from photon_grid. For N neutron and
+ * P photon groups, production[N] sums decoded channels before the cutoff.
+ * transfer[order+1][N][P] holds retained laboratory Legendre moments without
+ * the 2l+1 factor. Bins include their lower edge and the highest upper edge.
+ * MF=13 supplies production cross sections directly. MF=12/16 supplies yields
+ * per parent reaction. No further neutron multiplicity factor is needed.
+ * Isolated law 2 lines and supported uncorrelated law 4 spectra use
+ * deterministic integration. Other spectra use seeded joint samples.
+ * Each positive-density nuclide needs explicit photon channels. Outputs are
+ * caller-owned, disjoint and updated only on success.
+ */
+alea_error_t alea_nuc_mg_prompt_photon_material(
+    const alea_nuc_multigroup_t* neutron_grid, const alea_nuc_multigroup_t* photon_grid,
+    const alea_nuc_nuclide_t* const* nuclides, const double* number_densities,
+    size_t count, size_t order, size_t subdivisions, size_t samples_per_energy,
+    uint64_t seed, double* production, double* transfer);
+
 /** Forward scattering matrix element: σ_s(g_from → g_to) */
 double alea_nuc_mg_scatter(const alea_nuc_multigroup_t* mg, int g_from, int g_to);
 

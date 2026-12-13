@@ -61,6 +61,24 @@ alea_error_t alea_random_ray_multigroup(alea_system_t* sys,
     const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
     double* flux, double* volumes, alea_random_ray_result_t* result);
 
+/** Multigroup transport with multiplicity-weighted forward transfer moments.
+ * Required excess[region][incoming] is sum(sigma * max(yield - 1, 0)) before
+ * the outgoing energy cutoff, in 1/cm. Entries must be finite and nonnegative.
+ * Excess and all outgoing transfer must be zero for zero incoming total.
+ * The P0 row sum may reach total + excess (within roundoff).
+ *
+ * Attenuation uses total. Forward absorption, including cutoff losses, uses
+ * total + excess minus the P0 row sum, clamped to zero for roundoff. The
+ * required scalar multiplication output is the volume integral of excess
+ * times forward scalar flux, summed over groups, in particles/s. All rates
+ * are zero in adjoint mode. Both modes use the same forward transfer moments.
+ * The other multigroup conventions and array requirements apply.
+ */
+alea_error_t alea_random_ray_multigroup_production(alea_system_t* sys,
+    const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
+    double* flux, double* volumes, alea_random_ray_result_t* result,
+    const double* excess, double* multiplication);
+
 /** Monoenergetic forward transport using one fixed random chord set per solve.
  * The sphere must be tiled by nonoverlapping cells, including explicit void.
  * Use flat geometry, all surfaces transmissive and one constant region per

@@ -19,7 +19,7 @@ typedef alea_error_t (*alea_rr_solve_fn)(const alea_rr_tracks_t*,
 
 alea_error_t alea_rr_with_tracks(alea_system_t* sys,
     const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
-    alea_rr_solve_fn solve, void* context);
+    const double* excess, alea_rr_solve_fn solve, void* context);
 
 alea_error_t alea_rr_pair(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t* problem, const double* forward_source,
@@ -31,5 +31,11 @@ alea_error_t alea_rr_iterate(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t* problem, size_t max_iterations,
     double tolerance, double* flux, double* volumes, alea_random_ray_result_t* result,
     const double* detector, double* final_source);
+
+/* Optional production balance terms. Excess is validated before tracing. */
+alea_error_t alea_rr_iterate_production(const alea_rr_tracks_t* tracks,
+    const alea_random_ray_problem_t* problem, size_t max_iterations,
+    double tolerance, double* flux, double* volumes, alea_random_ray_result_t* result,
+    const double* detector, double* final_source, const double* excess, double* multiplication);
 
 #endif

@@ -161,6 +161,27 @@ int alea_nuc_validate_angular_internal(
 alea_error_t alea_nuc_elastic_project(const alea_nuc_angular_point_t* point,
     double awr, double energy, const double* bounds, size_t groups,
     size_t order, double weight, double* row);
+alea_error_t alea_nuc_mg_photon_probabilities(
+    const alea_nuc_prepared_photon_production_t* channel, double energy,
+    const alea_nuc_multigroup_t* photons, double* probabilities);
+alea_error_t alea_nuc_mg_photon_project(
+    const alea_nuc_prepared_photon_production_t* channel, double energy,
+    const alea_nuc_multigroup_t* photons, size_t order, size_t samples,
+    uint64_t seed, uint64_t event, double factor, double* scratch, double* row);
+alea_error_t alea_nuc_photon_response_checked(
+    const alea_nuc_prepared_photon_production_t* prepared, double energy,
+    double* response);
+alea_error_t alea_nuc_mg_yield(const alea_nuc_nuclide_t* nuc,
+    const alea_nuc_reaction_t* reaction, double energy, double* yield,
+    double* next_knot);
+double alea_nuc_reaction_xs_at(const alea_nuc_reaction_t* reaction,
+    int ie, double f);
+alea_error_t alea_nuc_sample_neutron_lab(const alea_nuc_reaction_t* reaction,
+    double incident, double awr, alea_nuc_random_fn random, void* random_context,
+    double* energy_lab, double* mu_lab);
+alea_error_t alea_nuc_level_project(const alea_nuc_angular_point_t* point,
+    double translation, double outgoing, const double* bounds, size_t groups,
+    size_t order, double weight, double* row);
 void alea_nuc_rotate_direction_internal(
     const double incident[3], double mu, double phi, double output[3]);
 

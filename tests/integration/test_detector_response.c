@@ -197,4 +197,61 @@ TEST(detector_response_passive_scatterer_and_limits) {
     alea_destroy(sys);
 }
 
+TEST(detector_production_forward_and_adjoint_rates) {
+    alea_system_t* sys = create_split_sphere();
+    ASSERT(sys);
+    const double production[region_count][transfer_count] = {
+        {0.15, 0.85, 0.06, 0.11, 0.035, 0.10, -0.018, -0.03},
+        {0.21, 1.30, 0.09, 0.20, -0.06, 0.15, 0.024, -0.05}
+    };
+    const alea_mg_material_t materials[region_count] = {
+        {.total = totals[0], .transfer = production[0]},
+        {.total = totals[1], .transfer = production[1]}
+    };
+    const alea_direct_problem_t detector = detector_problem(materials);
+    const double excess[entry_count] = {0.35, 0, 0.30, 0};
+    double direct[entry_count], scattered[entry_count], contribution[entry_count];
+    double uncollided[entry_count], multiplication = -1;
+    alea_detector_result_t result;
+
+    ASSERT_EQ(alea_detector_response(sys, &detector, order, source, &sphere,
+        direct, scattered, contribution, &result), ALEA_ERR_INVALID_ARG);
+    ASSERT_EQ(alea_direct_green_row(sys, &detector, uncollided), ALEA_OK);
+    ASSERT_EQ(alea_detector_response_production(sys, &detector, order, source, &sphere,
+        direct, scattered, contribution, &result, excess, &multiplication), ALEA_OK);
+    ASSERT(result.forward.converged && result.adjoint.converged);
+    ASSERT(result.adjoint.emission == 0 && result.adjoint.absorption == 0 &&
+           result.adjoint.leakage == 0);
+    for (size_t i = 0; i < entry_count; ++i) {
+        ASSERT_NEAR(direct[i], uncollided[i], 1e-12);
+        ASSERT(isfinite(contribution[i]) && contribution[i] > 0);
+    }
+    double scattered_rate = fold_row(&detector, scattered);
+    ASSERT(scattered_rate > 0);
+    ASSERT_NEAR(result.rate, fold_row(&detector, direct) + scattered_rate, 1e-12);
+
+    const alea_random_ray_problem_t problem = {
+        .region_count = region_count, .n_groups = group_count, .order = order,
+        .materials = materials, .source = source
+    };
+    double flux[entry_count], volumes[region_count], ray_multiplication;
+    alea_random_ray_result_t forward;
+    ASSERT_EQ(alea_random_ray_multigroup_production(sys, &problem, &sphere, flux,
+        volumes, &forward, excess, &ray_multiplication), ALEA_OK);
+    ASSERT(forward.converged && multiplication > 0);
+    ASSERT_NEAR(multiplication, ray_multiplication, 1e-12);
+    ASSERT_NEAR(multiplication, excess[0] * flux[0] * volumes[0] +
+                excess[2] * flux[2] * volumes[1], 1e-12);
+    ASSERT_NEAR(result.forward.absorption, forward.absorption, 1e-12);
+
+    alea_random_ray_options_t limited = sphere;
+    limited.max_iterations = 1;
+    ASSERT_EQ(alea_detector_response_production(sys, &detector, order, source, &limited,
+        direct, scattered, contribution, &result, excess, &multiplication), ALEA_OK);
+    ASSERT(!result.forward.converged && result.rate == 0 && multiplication == 0);
+    for (size_t i = 0; i < entry_count; ++i)
+        ASSERT(direct[i] == 0 && scattered[i] == 0 && contribution[i] == 0);
+    alea_destroy(sys);
+}
+
 TEST_MAIN()

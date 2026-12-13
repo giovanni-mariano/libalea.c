@@ -312,4 +312,66 @@ static void teardown(void) {
     alea_nuc_xsdir_free(xsdir08);
 }
 
+static double flat_neutron_weight(double energy, void* context) {
+    (void)energy;
+    (void)context;
+    return 1;
+}
+
+TEST(njoy08_prompt_photon_groups_match_continuous_energy) {
+    setup08();
+    if (!ni61) SKIP("NJOY2016 test 08 data not downloaded");
+    enum { bins = 4, energies = 128, draws = 256 };
+    double neutron_edges[] = {14.2, 14}, photon_edges[] = {30, 6, 2, 1, 0};
+    const alea_nuc_multigroup_t neutrons = {.n_groups = 1, .bounds = neutron_edges,
+        .spectrum = flat_neutron_weight};
+    const alea_nuc_multigroup_t photons = {.n_groups = bins, .bounds = photon_edges};
+    const double density = 0.08;
+    const alea_nuc_nuclide_t* table = ni61;
+    double total, matrix[3*bins];
+    ASSERT_EQ(alea_nuc_mg_prompt_photon_material(&neutrons, &photons,
+        &table, &density, 1, 2, 1, 128, 113,
+        &total, matrix), ALEA_OK);
+
+    /* Independently stratify incident energy and sample each photon channel.
+     * Each yield is per parent collision, including the (n,2n) channel. */
+    double reference[3*bins] = {0}, channel_sum = 0, gpd = 0;
+    for (int j = 0; j < ni61->n_photon_productions; ++j) {
+        const alea_nuc_photon_production_t* p = &ni61->photon_productions[j];
+        alea_nuc_prepared_photon_production_t prepared;
+        ASSERT_EQ(alea_nuc_prepare_photon_production(ni61, p, &prepared), ALEA_OK);
+        alea_nuc_rng_t rng;
+        ASSERT_EQ(alea_nuc_rng_init(&rng, 981, j, 0, 0, ALEA_NUC_RNG_COLLISION), ALEA_OK);
+        for (int i = 0; i < energies; ++i) {
+            double e = 14 + 0.2*(i+0.5)/energies;
+            double xs = density/energies * alea_nuc_xs_reaction(ni61, p->parent_mt, e)
+                        * alea_nuc_photon_production_yield(ni61, p, e);
+            channel_sum += xs;
+            if (j == 0) gpd += density/energies * alea_nuc_xs_photon_production_total(ni61, e);
+            const alea_nuc_particle_state_t in = {.type = ALEA_NUC_PARTICLE_NEUTRON,
+                .direction = {0, 0, 1}, .energy = e, .weight = 1};
+            for (int k = 0; k < draws; ++k) {
+                alea_nuc_particle_state_t out;
+                ASSERT_EQ(alea_nuc_sample_prepared_photon_production(&prepared, &in,
+                    alea_nuc_rng_uniform, &rng, &out), ALEA_OK);
+                int h = 0;
+                while (h < bins && out.energy < photon_edges[h+1]) ++h;
+                ASSERT(h < bins && out.energy <= photon_edges[0]);
+                double mu = out.direction[2];
+                reference[h] += xs/draws;
+                reference[bins+h] += xs/draws * mu;
+                reference[2*bins+h] += xs/draws * (1.5*mu*mu-0.5);
+            }
+        }
+    }
+    ASSERT_NEAR(total, channel_sum, 1e-8);
+    /* GPD and interpolated parent times yield differ between native knots. */
+    ASSERT_NEAR(total, gpd, 2e-4*total);
+    double retained = 0;
+    for (int h = 0; h < bins; ++h) retained += matrix[h];
+    ASSERT_NEAR(retained, total, 1e-10);
+    for (int k = 0; k < 3*bins; ++k)
+        ASSERT_NEAR(matrix[k], reference[k], 0.01*total);
+}
+
 TEST_MAIN()

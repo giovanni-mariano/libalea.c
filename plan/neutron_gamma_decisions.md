@@ -284,3 +284,117 @@ Only stationary-target MT=2 events feed this transfer matrix. Other reactions
 and scattering below the specified energy cutoff remove particles. Extending
 the source to inelastic scattering, multiplication and prompt photons requires
 their outgoing distributions and yields.
+
+## D018 Add single-neutron inelastic transfer
+
+2026-12-13 · Implemented in phase 5 · Extends [D017](#d017-generate-elastic-neutron-transfer-from-ace)
+
+[alea_nuc_mg_scattering_material](../include/alea_nucdata.h) adds MT=51–91
+to the elastic source. Use aggregate MT=4 only when no partial channel has
+positive cross section. Count total attenuation once. Keep the elastic-only
+entry point for comparisons. Multiplying reactions still contribute only to
+attenuation pending a separate production operator.
+
+For an isolated ACE law 3, project the angular distribution deterministically
+at the outgoing energy of the level. Apply the center-of-mass velocity shift
+when required. For continuum and mixed laws, reuse the continuous-energy
+collision sampler to preserve the joint distribution of energy and angle.
+Accumulate laboratory Legendre moments within outgoing groups before applying
+the incident fluence and cross section. The seed affects data generation.
+Forward and adjoint solves must share the same generated matrix.
+
+Record the seed and draws per reaction per incident quadrature node alongside
+the group structure, angular order, subdivisions, spectrum and evaluation.
+Vary seeds and sample counts separately from the incident quadrature.
+Small signed moments can be dominated by sampling uncertainty.
+
+[Analytic tests](../tests/integration/test_inelastic_material.c) cover level
+kinematics, mixture scaling, aggregate exclusion and continuum leakage.
+[Ni-61](../tests/nucdata/test_elastic_moments.c) checks the 14–14.2 MeV
+P0 sum against the integrated elastic and inelastic cross sections and
+compares P1 and P2 across two seeds. These checks use the same evaluation.
+Independent processing and tokamak channel benchmarks remain open.
+
+## D019 Separate neutron production from attenuation
+
+2026-12-13 · Implemented in phase 5 · Extends [D018](#d018-add-single-neutron-inelastic-transfer)
+
+Use [alea_nuc_mg_production_material](../include/alea_nucdata.h) to build the
+neutron-to-neutron block for non-fission materials. Each incident collision
+contributes once to total attenuation. Weight each outgoing distribution by
+its mean neutron yield at the incident energy before taking the group average.
+This computes the first moment of the neutron population needed for an
+expected detector rate. Coincidences between secondaries are outside its scope.
+
+Use ACE TYR and the secondary distribution to process channels together.
+Prefer active partials MT=50–91 over MT=4 and MT=875–891 over MT=16.
+Determine channel activity over the full pointwise table.
+Validate fixed yields and tabulated yields, including interpolation regions.
+Split the incident integration at yield knots and at crossings of unit yield.
+Reject active fission and unsupported emission laws. Keep the existing elastic
+and inelastic entry points available for comparisons.
+
+For each incident group, store an additional macroscopic coefficient in
+1/cm, averaged with the same incident fluence as the transfer matrix.
+
+$$
+X_g = \left\langle \sum_r \Sigma_r(E)\max(\nu_r(E)-1,0) \right\rangle_g
+$$
+
+Compute this quantity before the outgoing cutoff. The P0 production sum may
+reach $\Sigma_{t,g}+X_g$. The difference between this bound and the P0 sum
+is loss, including neutrons outside the grid. In a forward balance add the
+volume integral of $X_g\phi_g$ to external emission. The transfer matrix
+already includes the yield, so the solver never adds this term to the source
+a second time.
+
+[alea_random_ray_multigroup_production](../include/alea_random_ray.h) and
+[alea_detector_response_production](../include/alea_diagnostics.h) take
+the extra coefficients in region-major order and report multiplication
+in particles/s. Both use the same material data in forward and adjoint
+mode. The previous APIs retain the nonmultiplying bound. Check convergence
+of both solves. Multiplying kernels do not guarantee source iteration
+convergence.
+
+The [Ni-61 fixture](../tests/nucdata/test_elastic_moments.c) checks the
+14–14.2 MeV row against pointwise MT=2, 4, 16 and 28 and checks the loss
+against MT=102, 103, 107 and 111. A lower-energy detector checks the
+scattered Green function against a forward solve. The broad low group and
+fast weighting spectrum exercise the coupling only. Independent nuclear
+data processing, tokamak benchmarks and photon blocks remain open.
+
+## D020 Generate the prompt neutron-to-photon block
+
+2026-12-13 · Implemented in phase 5 · Extends [D019](#d019-separate-neutron-production-from-attenuation)
+
+[alea_nuc_mg_prompt_photon_material](../include/alea_nucdata.h) accepts
+separate neutron and photon grids. Weight the incident neutron groups by
+the same spectrum used for neutron transport. Store laboratory Legendre
+moments in 1/cm with indices [degree][incident neutron][outgoing photon].
+The production vector includes photons outside the outgoing grid and
+is indexed by incident neutron group.
+
+Use the decoded photon channels. MF=13 provides the production cross section
+directly. MF=12 and MF=16 give photons per parent reaction, so multiply by
+the parent cross section once, including for (n,2n). A total production
+curve alone does not determine the spectrum. Reject positive-density
+nuclides without channels. Compare the channel sum with the ACE total
+photon production curve (GPD) separately. Interpolating a product can
+differ from multiplying the interpolated factors.
+
+Integrate isolated ACE law 2 lines and supported uncorrelated law 4
+distributions deterministically. Split incident quadrature at moving line
+crossings. For correlated or compound laws and unsupported exact bin
+integrals, sample energy and direction jointly using a recorded seed and
+draw count. Photons outside the grid contribute to the pre-cutoff total.
+Reuse the generated matrix when applying its transpose in the adjoint.
+
+The [Ni-61 comparison](../tests/nucdata/test_photon_production.c) checks
+four photon groups through P2 against continuous-energy samples of all
+36 channels for 14–14.2 MeV neutrons. The [detector check](../tests/nucdata/test_elastic_moments.c)
+places this rectangular block in a combined matrix with neutron groups
+first. Add pre-cutoff photon production to the neutron excess vector for
+particle accounting. A photon-only detector then checks the forward rate
+against the neutron Green function. The photon groups have synthetic
+absorption and zero scattering. Evaluated photon transport and independent
+diagnostic benchmarks remain open.

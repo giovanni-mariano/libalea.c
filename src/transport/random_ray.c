@@ -12,18 +12,22 @@
 static const double pi = 3.14159265358979323846;
 
 static alea_error_t validate_model(alea_system_t* sys,
-    const alea_random_ray_problem_t* problem) {
+    const alea_random_ray_problem_t* problem, const double* excess) {
     size_t groups = problem->n_groups;
     for (size_t i = 0; i < problem->region_count; ++i) {
         const alea_mg_material_t* material = &problem->materials[i];
         if ((material->total == NULL) != (material->transfer == NULL))
             return ALEA_ERR_INVALID_ARG;
         for (size_t g = 0; g < groups; ++g) {
-            double q = problem->source[i*groups + g];
+            size_t index = i*groups + g;
+            double q = problem->source[index];
             if (!isfinite(q) || q < 0) return ALEA_ERR_INVALID_ARG;
-            if (!material->total) continue;
-            double total = material->total[g];
+            double total = material->total ? material->total[g] : 0;
             if (!isfinite(total) || total < 0) return ALEA_ERR_INVALID_ARG;
+            double extra = excess ? excess[index] : 0;
+            if (!isfinite(extra) || extra < 0 || (total == 0 && extra != 0))
+                return ALEA_ERR_INVALID_ARG;
+            if (!material->transfer) continue;
             double scattering = 0;
             for (size_t h = 0; h < groups; ++h) {
                 size_t entry = g*groups + h;
@@ -36,7 +40,7 @@ static alea_error_t validate_model(alea_system_t* sys,
                         return ALEA_ERR_INVALID_ARG;
                 }
             }
-            if (!isfinite(scattering) || scattering > total * (1 + 1e-13))
+            if (!isfinite(scattering) || scattering > (total + extra) * (1 + 1e-13))
                 return ALEA_ERR_INVALID_ARG;
         }
     }
@@ -133,7 +137,7 @@ done:
 
 alea_error_t alea_rr_with_tracks(alea_system_t* sys,
     const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
-    alea_rr_solve_fn solve, void* context) {
+    const double* excess, alea_rr_solve_fn solve, void* context) {
     size_t groups = problem->n_groups;
     if (!problem->materials || !problem->source) return ALEA_ERR_NULL_ARG;
     if (problem->order > ALEA_RANDOM_RAY_MAX_ORDER ||
@@ -149,7 +153,7 @@ alea_error_t alea_rr_with_tracks(alea_system_t* sys,
     for (int k = 0; k < 3; ++k)
         if (!isfinite(options->center[k])) return ALEA_ERR_INVALID_ARG;
     if (rays > SIZE_MAX / (7 * sizeof(double))) return ALEA_ERR_OVERFLOW;
-    alea_error_t error = validate_model(sys, problem);
+    alea_error_t error = validate_model(sys, problem, excess);
     if (error != ALEA_OK) return error;
 
     double* origins = malloc(7 * rays * sizeof(double));
@@ -177,19 +181,23 @@ typedef struct {
     double* flux;
     double* volumes;
     alea_random_ray_result_t* result;
+    const double* excess;
+    double* multiplication;
 } rr_outputs_t;
 
 static alea_error_t solve_flux(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
     void* context) {
     rr_outputs_t* out = context;
-    return alea_rr_iterate(tracks, problem, options->max_iterations, options->tolerance,
-                           out->flux, out->volumes, out->result, NULL, NULL);
+    return alea_rr_iterate_production(tracks, problem, options->max_iterations,
+        options->tolerance, out->flux, out->volumes, out->result, NULL, NULL,
+        out->excess, out->multiplication);
 }
 
-alea_error_t alea_random_ray_multigroup(alea_system_t* sys,
+static alea_error_t solve_multigroup(alea_system_t* sys,
     const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
-    double* flux, double* volumes, alea_random_ray_result_t* result) {
+    double* flux, double* volumes, alea_random_ray_result_t* result,
+    const double* excess, double* multiplication) {
     if (result) *result = (alea_random_ray_result_t){0};
     if (!sys || !problem || !options || !flux || !volumes || !result)
         return ALEA_ERR_NULL_ARG;
@@ -200,14 +208,32 @@ alea_error_t alea_random_ray_multigroup(alea_system_t* sys,
         groups > SIZE_MAX / sizeof(double) / groups) return ALEA_ERR_OVERFLOW;
     memset(flux, 0, count * groups * sizeof(*flux));
     memset(volumes, 0, count * sizeof(*volumes));
-    rr_outputs_t outputs = {flux, volumes, result};
-    alea_error_t error = alea_rr_with_tracks(sys, problem, options, solve_flux, &outputs);
+    rr_outputs_t outputs = {flux, volumes, result, excess, multiplication};
+    alea_error_t error = alea_rr_with_tracks(sys, problem, options, excess, solve_flux, &outputs);
     if (error != ALEA_OK) {
         memset(flux, 0, count * groups * sizeof(*flux));
         memset(volumes, 0, count * sizeof(*volumes));
         *result = (alea_random_ray_result_t){0};
     }
     return error;
+}
+
+alea_error_t alea_random_ray_multigroup(alea_system_t* sys,
+    const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
+    double* flux, double* volumes, alea_random_ray_result_t* result) {
+    return solve_multigroup(sys, problem, options, flux, volumes, result, NULL, NULL);
+}
+
+alea_error_t alea_random_ray_multigroup_production(alea_system_t* sys,
+    const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
+    double* flux, double* volumes, alea_random_ray_result_t* result,
+    const double* excess, double* multiplication) {
+    if (multiplication) *multiplication = 0;
+    if (!excess || !multiplication) {
+        if (result) *result = (alea_random_ray_result_t){0};
+        return ALEA_ERR_NULL_ARG;
+    }
+    return solve_multigroup(sys, problem, options, flux, volumes, result, excess, multiplication);
 }
 
 alea_error_t alea_random_ray_forward(alea_system_t* sys,

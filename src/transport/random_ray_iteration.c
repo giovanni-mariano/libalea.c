@@ -70,10 +70,10 @@ static double sweep(const alea_rr_tracks_t* tracks, const alea_random_ray_proble
     return outgoing;
 }
 
-alea_error_t alea_rr_iterate(const alea_rr_tracks_t* tracks,
+alea_error_t alea_rr_iterate_production(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t* problem, size_t max_iterations,
     double tolerance, double* flux, double* volumes, alea_random_ray_result_t* result,
-    const double* detector, double* final_source) {
+    const double* detector, double* final_source, const double* excess, double* multiplication) {
     const size_t groups = problem->n_groups;
     const size_t regions = problem->region_count;
     const size_t moments = (problem->order+1)*(problem->order+1);
@@ -133,6 +133,7 @@ alea_error_t alea_rr_iterate(const alea_rr_tracks_t* tracks,
         }
     }
 
+    double multiplication_rate = 0;
     for (size_t r = 0; r < regions; ++r) {
         volumes[r] *= tracks->weight;
         if (!isfinite(volumes[r]) || volumes[r] <= 0) goto done;
@@ -146,17 +147,31 @@ alea_error_t alea_rr_iterate(const alea_rr_tracks_t* tracks,
             double scatter = 0;
             for (size_t h = 0; h < groups; ++h)
                 scatter += material->transfer[g*groups + h];
-            double absorption = fmax(0, material->total[g] - scatter);
-            report.absorption += absorption * flux[index] * volumes[r];
+            double total = material->total[g];
+            double extra = excess ? excess[index] : 0;
+            /* Subtract from the larger term first to avoid overflowing
+             * total + extra or losing the smaller term near balance. */
+            double absorption = (fmax(total, extra) - scatter) + fmin(total, extra);
+            report.absorption += fmax(0, absorption) * flux[index] * volumes[r];
+            multiplication_rate += extra * flux[index] * volumes[r];
         }
     }
     if (!isfinite(report.emission) || !isfinite(report.absorption) ||
-        !isfinite(report.leakage)) goto done;
+        !isfinite(report.leakage) || !isfinite(multiplication_rate)) goto done;
     if (final_source && report.converged)
         build_source(problem, moments, field, detector, final_source);
     *result = report;
+    if (multiplication) *multiplication = multiplication_rate;
     error = ALEA_OK;
 done:
     free(field);
     return error;
+}
+
+alea_error_t alea_rr_iterate(const alea_rr_tracks_t* tracks,
+    const alea_random_ray_problem_t* problem, size_t max_iterations,
+    double tolerance, double* flux, double* volumes, alea_random_ray_result_t* result,
+    const double* detector, double* final_source) {
+    return alea_rr_iterate_production(tracks, problem, max_iterations, tolerance,
+        flux, volumes, result, detector, final_source, NULL, NULL);
 }

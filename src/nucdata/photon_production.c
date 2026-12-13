@@ -431,15 +431,26 @@ double alea_nuc_prepared_photon_production_response(
     if (!prepared || !prepared->nuclide || !prepared->production ||
         !isfinite(energy))
         return 0.0;
+    double response;
+    return alea_nuc_photon_response_checked(prepared, energy, &response) == ALEA_OK
+        ? response : 0.0;
+}
+
+/* The group generator must distinguish bad interpolation from zero yield. */
+alea_error_t alea_nuc_photon_response_checked(
+    const alea_nuc_prepared_photon_production_t* prepared, double energy,
+    double* response) {
     const alea_nuc_nuclide_t* nuc = prepared->nuclide;
     const alea_nuc_photon_production_t* production = prepared->production;
-    if (production->production_xs)
-        return photon_production_xs_value(nuc, production, energy);
-    double yield;
-    if (photon_production_yield_trusted(production, energy, &yield) != ALEA_OK)
-        return 0.0;
-    return yield * alea_nuc_xs_reaction(
-        nuc, production->parent_mt, energy);
+    if (production->production_xs) {
+        *response = photon_production_xs_value(nuc, production, energy);
+    } else {
+        double yield;
+        alea_error_t error = photon_production_yield_trusted(production, energy, &yield);
+        if (error != ALEA_OK) return error;
+        *response = yield * alea_nuc_xs_reaction(nuc, production->parent_mt, energy);
+    }
+    return ALEA_OK;
 }
 
 alea_error_t alea_nuc_sample_prepared_photon_production(

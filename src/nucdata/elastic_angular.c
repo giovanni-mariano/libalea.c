@@ -2,21 +2,28 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "nuclear_internal.h"
+#include <float.h>
 #include <math.h>
 
-enum { ELASTIC_MAX_ORDER = 32 };
+enum { ANGULAR_MAX_ORDER = 32 };
 
 typedef struct {
     long double energy;
     long double offset;
     long double twice_cm_speed;
     long double energy_span;
+    long double major_speed;
+    long double minor_speed;
+    long double cross_term;
+    bool level;
+    bool lab;
+    size_t fixed_group;
     const double* bounds;
     size_t groups;
     size_t order;
     double weight;
     double* row;
-} elastic_projection_t;
+} angular_projection_t;
 
 /* Positive nodes and weights of the 32-point Gauss-Legendre rule. */
 static const double gauss_rule[][2] = {
@@ -40,25 +47,94 @@ static const double gauss_rule[][2] = {
 
 /* x = (1 + mu_cm)/2. The outgoing energy ratio is affine in x. Use
  * the backward endpoint near zero energy and the forward endpoint near E. */
-static long double energy_ratio(const elastic_projection_t* p, long double x) {
+static long double energy_ratio(const angular_projection_t* p, long double x) {
     return x < 0.5L ? p->offset * p->offset + p->energy_span * x
                     : 1.0L - p->energy_span * (1.0L - x);
 }
 
-static long double edge_coordinate(const elastic_projection_t* p, double edge) {
+/* Subtract the edge first, then add the larger correction first so that a
+ * cancellation cannot hide the smaller correction. For comparable speeds
+ * near mu = -1, use the squared backward speed instead. */
+static long double level_energy_difference(const angular_projection_t* p,
+                                           double edge, double mu) {
+    if (mu < -0.5 && p->minor_speed >= 0.5L * p->major_speed) {
+        long double backward = p->major_speed - p->minor_speed;
+        return fmal(p->cross_term, 1.0L + mu, fmal(backward, backward, -edge));
+    }
+    long double difference = fmal(p->major_speed, p->major_speed, -edge);
+    if (fabsl(p->cross_term * mu) < p->minor_speed * p->minor_speed) {
+        difference = fmal(p->minor_speed, p->minor_speed, difference);
+        return fmal(p->cross_term, mu, difference);
+    }
+    difference = fmal(p->cross_term, mu, difference);
+    return fmal(p->minor_speed, p->minor_speed, difference);
+}
+
+/* Add a term to a floating-point expansion, retaining each sum's rounding
+ * error in order of increasing magnitude. Its last term determines the sign. */
+static void add_energy_term(long double* terms, size_t* count, long double term) {
+    size_t kept = 0;
+    for (size_t i = 0; i < *count; i++) {
+        long double sum = term + terms[i];
+        long double part = sum - term;
+        long double error = (term - (sum - part)) + (terms[i] - part);
+        if (error != 0.0L) terms[kept++] = error;
+        term = sum;
+    }
+    terms[kept++] = term;
+    *count = kept;
+}
+
+static void add_energy_product(long double* terms, size_t* count,
+                               long double a, long double b) {
+    long double product = a * b;
+    add_energy_term(terms, count, fmal(a, b, -product));
+    add_energy_term(terms, count, product);
+}
+
+static long double compare_level_energy(const angular_projection_t* p,
+                                       double edge, double mu) {
+    long double delta = level_energy_difference(p, edge, mu);
+    if (p->cross_term == 0.0L ||
+        fabsl(delta) > 8.0L * LDBL_EPSILON * fmaxl(p->energy, edge)) return delta;
+
+    /* A close comparison needs the residuals of the two squares, the two
+     * parts of the rounded cross term times mu, and the edge itself. */
+    long double terms[9] = {-edge};
+    size_t count = 1;
+    long double cross_error = fmal(2.0L * p->major_speed, p->minor_speed, -p->cross_term);
+    add_energy_product(terms, &count, p->major_speed, p->major_speed);
+    add_energy_product(terms, &count, p->minor_speed, p->minor_speed);
+    add_energy_product(terms, &count, p->cross_term, mu);
+    add_energy_product(terms, &count, cross_error, mu);
+    return terms[count - 1];
+}
+
+static long double edge_coordinate(const angular_projection_t* p, double edge) {
+    if (p->level) {
+        if (edge < 0.5L * p->energy && p->minor_speed >= 0.5L * p->major_speed)
+            return -level_energy_difference(p, edge, -1.0) / (2.0L * p->cross_term);
+        return 0.5L - level_energy_difference(p, edge, 0.0) / (2.0L * p->cross_term);
+    }
     if (edge >= p->energy) return 1.0L;
     long double loss = (p->energy - edge) / p->energy;
     if (loss < 0.5L) return 1.0L - loss / p->energy_span;
     return (edge / p->energy - p->offset * p->offset) / p->energy_span;
 }
 
-/* Groups include their lower edge. The highest group also includes its
- * upper edge, which the caller checks when scoring atoms. */
-static size_t outgoing_group(const elastic_projection_t* p, double energy) {
+/* Groups include their lower edge and the highest group includes its upper
+ * edge. Continuous bins can start above the highest edge and be clipped. */
+static size_t outgoing_group(const angular_projection_t* p, double mu, long double x,
+                             bool atom) {
+    double energy = p->level ? 0.0 : (double)(p->energy * energy_ratio(p, x));
+    if (atom && (p->level ? compare_level_energy(p, p->bounds[0], mu) > 0.0L
+                          : energy > p->bounds[0])) return p->groups;
     size_t lo = 0, hi = p->groups;
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
-        if (p->bounds[mid + 1] > energy) lo = mid + 1;
+        bool below = p->level ? compare_level_energy(p, p->bounds[mid + 1], mu) < 0.0L
+                              : energy < p->bounds[mid + 1];
+        if (below) lo = mid + 1;
         else hi = mid;
     }
     return lo;
@@ -78,18 +154,16 @@ static void add_higher_moments(size_t order, double mu, double weight,
     }
 }
 
-static void add_atom(const elastic_projection_t* p, long double x, double mass) {
-    long double ratio = energy_ratio(p, x);
-    double energy = (double)(p->energy * ratio);
-    if (energy > p->bounds[0]) return;
-    size_t group = outgoing_group(p, energy);
+static void add_atom(const angular_projection_t* p, double mu, long double x, double mass) {
+    size_t group = outgoing_group(p, mu, x, true);
     if (group == p->groups) return;
 
     /* A stopped neutron has no scattering direction. Use the same forward
      * fallback as the stationary-target collision sampler. */
-    double mu = ratio == 0.0L ? 1.0 :
-        (double)((p->offset + p->twice_cm_speed * x) / sqrtl(ratio));
-    double moments[ELASTIC_MAX_ORDER + 1] = {p->weight * mass};
+    long double ratio = energy_ratio(p, x);
+    mu = ratio == 0.0L ? 1.0 :
+         (double)((p->offset + p->twice_cm_speed * x) / sqrtl(ratio));
+    double moments[ANGULAR_MAX_ORDER + 1] = {p->weight * mass};
     add_higher_moments(p->order, fmax(-1.0, fmin(1.0, mu)),
                        moments[0], moments);
     for (size_t l = 0; l <= p->order; l++)
@@ -99,7 +173,7 @@ static void add_atom(const elastic_projection_t* p, long double x, double mass) 
 /* Integrate a portion of one angular bin in one outgoing group. Density
  * endpoints refer to the normalized bin coordinate, whose mean density
  * over the full bin is one. */
-static void integrate_span(const elastic_projection_t* p, size_t group,
+static void integrate_span(const angular_projection_t* p, size_t group,
                            long double lo, long double hi, double scaled_mass,
                            double density_lo, double density_hi) {
     p->row[group] += scaled_mass * (0.5 * (density_lo + density_hi));
@@ -109,11 +183,11 @@ static void integrate_span(const elastic_projection_t* p, size_t group,
     double speed_hi = (double)sqrtl(energy_ratio(p, hi));
     double speed_sum = speed_lo + speed_hi;
     double speed_width = (double)(p->energy_span * (hi - lo) / speed_sum);
-    double moments[ELASTIC_MAX_ORDER + 1] = {0.0};
+    double moments[ANGULAR_MAX_ORDER + 1] = {0.0};
 
-    /* Integrate in outgoing speed. For hydrogen mu_lab is the speed ratio,
-     * making the transformed integrand polynomial. Otherwise keep each
-     * panel's speed ratio <= 2 to resolve the inverse-speed term near A=1. */
+    /* Integrate in outgoing speed. For equal CM and translation speeds,
+     * mu_lab is the speed ratio and the transformed integrand is polynomial.
+     * Otherwise keep each panel's speed ratio <= 2 to resolve the inverse-speed term. */
     double panel_start = 0.0;
     while (panel_start < 1.0) {
         double panel_end = p->offset == 0.0L ? 1.0 :
@@ -141,19 +215,43 @@ static void integrate_span(const elastic_projection_t* p, size_t group,
         p->row[l * p->groups + group] += scaled_mass * moments[l];
 }
 
-static void add_bin(const elastic_projection_t* p, double mu_lo, double mu_hi,
+static void add_lab_bin(const angular_projection_t* p, double mu_lo, double mu_hi,
+                        double mass, double skew) {
+    double moments[ANGULAR_MAX_ORDER + 1] = {1.0};
+    if (p->order > 0 && mu_lo == mu_hi) {
+        add_higher_moments(p->order, mu_hi, 1.0, moments);
+    } else if (p->order > 0) {
+        for (size_t i = 0; i < sizeof(gauss_rule) / sizeof(gauss_rule[0]); i++) {
+            for (int sign = -1; sign <= 1; sign += 2) {
+                double node = sign * gauss_rule[i][0];
+                double mu = mu_lo + 0.5 * (1.0 + node) * (mu_hi - mu_lo);
+                double w = 0.5 * gauss_rule[i][1] * (1.0 + skew * node);
+                add_higher_moments(p->order, mu, w, moments);
+            }
+        }
+    }
+    double scaled_mass = p->weight * mass;
+    for (size_t l = 0; l <= p->order; l++)
+        p->row[l * p->groups + p->fixed_group] += scaled_mass * moments[l];
+}
+
+static void add_bin(const angular_projection_t* p, double mu_lo, double mu_hi,
                     double mass, double skew) {
     if (mass == 0.0) return;
+    if (p->lab) {
+        add_lab_bin(p, mu_lo, mu_hi, mass, skew);
+        return;
+    }
     long double a = 0.5L * (1.0L + mu_lo);
     long double b = 0.5L * (1.0L + mu_hi);
     if (b <= a) {
-        add_atom(p, b, mass);
+        add_atom(p, mu_hi, b, mass);
         return;
     }
 
     /* Locate the upper end once, then visit only groups crossed by this bin. */
     long double width = b - a;
-    size_t group = outgoing_group(p, (double)(p->energy * energy_ratio(p, b)));
+    size_t group = outgoing_group(p, mu_hi, b, false);
     long double hi = fminl(b, edge_coordinate(p, p->bounds[group]));
     for (; group < p->groups && hi > a; group++) {
         long double edge = edge_coordinate(p, p->bounds[group + 1]);
@@ -168,30 +266,13 @@ static void add_bin(const elastic_projection_t* p, double mu_lo, double mu_hi,
     }
 }
 
-alea_error_t alea_nuc_elastic_project(const alea_nuc_angular_point_t* point,
-    double awr, double energy, const double* bounds, size_t groups,
-    size_t order, double weight, double* row) {
-    if (weight == 0.0 || groups == 0) return ALEA_OK;
-
-    long double denominator = 1.0L + awr;
-    long double cm_speed = awr / denominator;
-    elastic_projection_t projection = {
-        .energy = energy,
-        .offset = (1.0L - awr) / denominator,
-        .twice_cm_speed = 2.0L * cm_speed,
-        .energy_span = 4.0L * cm_speed / denominator,
-        .bounds = bounds,
-        .groups = groups,
-        .order = order,
-        .weight = weight,
-        .row = row,
-    };
-
+static void project_angular_law(const alea_nuc_angular_point_t* point,
+                                const angular_projection_t* p) {
     if (!point || point->type == ALEA_NUC_ANG_ISOTROPIC) {
-        add_bin(&projection, -1.0, 1.0, 1.0, 0.0);
+        add_bin(p, -1.0, 1.0, 1.0, 0.0);
     } else if (point->type == ALEA_NUC_ANG_EQUIPROBABLE) {
         for (int i = 0; i < point->n_cosines - 1; i++)
-            add_bin(&projection, point->cosine[i], point->cosine[i + 1], 1.0 / 32.0, 0.0);
+            add_bin(p, point->cosine[i], point->cosine[i + 1], 1.0 / 32.0, 0.0);
     } else {
         double cumulative = 0.0;
         for (int i = 0; i < point->n_cosines - 1; i++) {
@@ -208,10 +289,71 @@ alea_error_t alea_nuc_elastic_project(const alea_nuc_angular_point_t* point,
                     skew = (right - left) / (right + left);
                 }
             }
-            add_bin(&projection, point->cosine[i], point->cosine[i + 1],
+            add_bin(p, point->cosine[i], point->cosine[i + 1],
                     next - cumulative, skew);
             cumulative = next;
         }
     }
+}
+
+alea_error_t alea_nuc_elastic_project(const alea_nuc_angular_point_t* point,
+    double awr, double energy, const double* bounds, size_t groups,
+    size_t order, double weight, double* row) {
+    if (weight == 0.0 || groups == 0) return ALEA_OK;
+
+    long double denominator = 1.0L + awr;
+    long double cm_speed = awr / denominator;
+    angular_projection_t projection = {
+        .energy = energy,
+        .offset = (1.0L - awr) / denominator,
+        .twice_cm_speed = 2.0L * cm_speed,
+        .energy_span = 4.0L * cm_speed / denominator,
+        .bounds = bounds,
+        .groups = groups,
+        .order = order,
+        .weight = weight,
+        .row = row,
+    };
+    project_angular_law(point, &projection);
+    return ALEA_OK;
+}
+
+alea_error_t alea_nuc_level_project(const alea_nuc_angular_point_t* point,
+    double translation, double outgoing, const double* bounds, size_t groups,
+    size_t order, double weight, double* row) {
+    if (weight == 0.0 || groups == 0) return ALEA_OK;
+
+    long double sum = (long double)translation + outgoing;
+    angular_projection_t projection = {
+        .energy = sum * sum,
+        .major_speed = fmax(translation, outgoing),
+        .minor_speed = fmin(translation, outgoing),
+        .cross_term = 2.0L * translation * outgoing,
+        .level = true,
+        .lab = translation == 0.0,
+        .bounds = bounds,
+        .groups = groups,
+        .order = order,
+        .weight = weight,
+        .row = row,
+    };
+    if (translation == 0.0 || outgoing == 0.0) {
+        size_t group = outgoing_group(&projection, 0.0, 0.0L, true);
+        if (group == groups) return ALEA_OK;
+        if (projection.lab) {
+            projection.fixed_group = group;
+            project_angular_law(point, &projection);
+        } else {
+            /* With zero CM speed, only the forward translation remains. */
+            for (size_t l = 0; l <= order; l++) row[l * groups + group] += weight;
+        }
+        return ALEA_OK;
+    }
+
+    /* Normalize the CM kinematics as in the elastic projection. */
+    projection.offset = ((long double)translation - outgoing) / sum;
+    projection.twice_cm_speed = 2.0L * outgoing / sum;
+    projection.energy_span = 2.0L * projection.cross_term / projection.energy;
+    project_angular_law(point, &projection);
     return ALEA_OK;
 }

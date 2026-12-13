@@ -177,3 +177,19 @@ alea_error_t alea_nuc_prepared_photon_bin_probabilities(
             &context, edges[i], edges[i + 1], i + 2 == n_edges);
     return ALEA_OK;
 }
+
+/* The multigroup grid is already validated and stored high energy first.
+ * Only independent energy and angle laws can use these marginal masses
+ * for all Legendre orders. */
+alea_error_t alea_nuc_mg_photon_probabilities(
+    const alea_nuc_prepared_photon_production_t* channel, double energy,
+    const alea_nuc_multigroup_t* photons, double* probabilities) {
+    const alea_nuc_energy_dist_t* law = channel->production->spectrum;
+    photon_tabular_context_t context;
+    if (law->law != ALEA_NUC_ELAW_CONT_TABULAR ||
+        !photon_tabular_prepare(law, energy, &context)) return ALEA_ERR_UNSUPPORTED;
+    for (int h = 0; h < photons->n_groups; ++h)
+        probabilities[h] = photon_tabular_bin_probability(
+            &context, photons->bounds[h+1], photons->bounds[h], h == 0);
+    return ALEA_OK;
+}

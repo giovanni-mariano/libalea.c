@@ -70,6 +70,19 @@ alea_error_t alea_detector_response(alea_system_t* sys,
     const alea_random_ray_options_t* options, double* direct, double* scattered,
     double* contribution, alea_detector_result_t* result);
 
+/** Detector response with multiplicity-weighted forward transfer moments.
+ * The scattered row includes transport of particles produced by collisions.
+ * The required excess array and scalar multiplication output follow
+ * alea_random_ray_multigroup_production. Multiplication is scored on the
+ * forward Random Ray tracks, in particles/s. On an iteration limit the
+ * multiplication output is cleared along with the detector outputs.
+ */
+alea_error_t alea_detector_response_production(alea_system_t* sys,
+    const alea_direct_problem_t* detector, size_t order, const double* source,
+    const alea_random_ray_options_t* options, double* direct, double* scattered,
+    double* contribution, alea_detector_result_t* result,
+    const double* excess, double* multiplication);
+
 #ifdef __cplusplus
 }
 #endif

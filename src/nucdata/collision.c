@@ -182,7 +182,7 @@ static double photon_yield_for_event(
         nuc, production, reaction_mt, energy);
 }
 
-static double reaction_xs_at(const alea_nuc_reaction_t* reaction,
+double alea_nuc_reaction_xs_at(const alea_nuc_reaction_t* reaction,
                              int ie, double f) {
     int start = reaction->threshold_index - 1;
     int ri = ie - start;
@@ -200,7 +200,7 @@ static double reaction_xs(const alea_nuc_nuclide_t* nuc,
     double f;
     int ie = alea_nuc_energy_lookup_trusted(nuc->energy, nuc->n_energies,
                                             energy, &f);
-    return ie >= 0 ? reaction_xs_at(reaction, ie, f) : 0.0;
+    return ie >= 0 ? alea_nuc_reaction_xs_at(reaction, ie, f) : 0.0;
 }
 
 static int validate_angular_point(const alea_nuc_angular_point_t* point) {
@@ -902,7 +902,7 @@ static urr_competition_scale_t urr_competition_scale(
             const alea_nuc_reaction_t* reaction = &nuc->reactions[i];
             if (reaction->mt >= 51 && reaction->mt <= 91 &&
                 !reaction_is_redundant(nuc, reaction))
-                smooth_sum += reaction_xs_at(reaction, ie, f);
+                smooth_sum += alea_nuc_reaction_xs_at(reaction, ie, f);
         }
         double aggregate = alea_nuc_xs_reaction(nuc, 4, energy);
         scale.inelastic = smooth_sum > 0.0 ? aggregate / smooth_sum : 0.0;
@@ -914,7 +914,7 @@ static urr_competition_scale_t urr_competition_scale(
             const alea_nuc_reaction_t* reaction = &nuc->reactions[i];
             if (reaction_is_urr_other_absorption(reaction) &&
                 aggregate_mt_for(reaction->mt) == flag)
-                detail_sum += reaction_xs_at(reaction, ie, f);
+                detail_sum += alea_nuc_reaction_xs_at(reaction, ie, f);
         }
         if (detail_sum > 0.0) {
             scale.other_absorption =
@@ -930,7 +930,7 @@ static double sampled_reaction_xs(const alea_nuc_nuclide_t* nuc,
                                   int ie, double f,
                                   const alea_nuc_urr_sample_t* urr,
                                   const urr_competition_scale_t* scale) {
-    double xs = reaction_xs_at(reaction, ie, f);
+    double xs = alea_nuc_reaction_xs_at(reaction, ie, f);
     if (!urr || !urr->active)
         return reaction_is_redundant(nuc, reaction) ? 0.0 : xs;
     if (reaction_is_urr_inelastic_mt(reaction->mt)) {
@@ -1851,6 +1851,33 @@ static void cm_neutron_to_lab(double incident_energy, double awr,
     *mu_lab = fmin(1.0, fmax(-1.0, *mu_lab));
 }
 
+alea_error_t alea_nuc_sample_neutron_lab(const alea_nuc_reaction_t* reaction,
+    double incident, double awr, alea_nuc_random_fn random, void* random_context,
+    double* energy_lab, double* mu_lab) {
+    double energy, mu = 0.0;
+    bool correlated = false;
+    alea_error_t err = alea_nuc_sample_energy_angle_distribution(
+        reaction->energy, incident, random,
+        random_context, &energy, &mu, &correlated);
+    if (err != ALEA_OK) return err;
+    if (!correlated) {
+        double angular_select, angular_sample;
+        if ((err = draw_uniform(random, random_context,
+                                &angular_select)) != ALEA_OK ||
+            (err = draw_uniform(random, random_context,
+                                &angular_sample)) != ALEA_OK)
+            return err;
+        mu = alea_nuc_sample_angular_mu_internal(
+            reaction->angular, incident,
+            angular_select, angular_sample);
+    }
+    *energy_lab = energy;
+    *mu_lab = mu;
+    if (reaction->center_of_mass)
+        cm_neutron_to_lab(incident, awr, energy, mu, energy_lab, mu_lab);
+    return ALEA_OK;
+}
+
 static alea_error_t sample_delayed_group(
     const alea_nuc_nuclide_t* nuc, double incident_energy,
     alea_nuc_random_fn random, void* random_context,
@@ -2035,30 +2062,12 @@ alea_error_t alea_nuc_collide_with_secondaries(
 
     size_t start = secondaries->count;
     for (size_t i = 0; i < count; i++) {
-        double energy, mu = 0.0, azimuth;
-        bool correlated = false;
-        err = alea_nuc_sample_energy_angle_distribution(
-            reaction->energy, evaluation->incident.energy, random,
-            random_context, &energy, &mu, &correlated);
+        double energy_lab, mu_lab, azimuth;
+        err = alea_nuc_sample_neutron_lab(reaction, evaluation->incident.energy,
+            nuc->awr, random, random_context, &energy_lab, &mu_lab);
         if (err != ALEA_OK) return err;
-        if (!correlated) {
-            double angular_select, angular_sample;
-            if ((err = draw_uniform(random, random_context,
-                                    &angular_select)) != ALEA_OK ||
-                (err = draw_uniform(random, random_context,
-                                    &angular_sample)) != ALEA_OK)
-                return err;
-            mu = alea_nuc_sample_angular_mu_internal(
-                reaction->angular, evaluation->incident.energy,
-                angular_select, angular_sample);
-        }
         if ((err = draw_uniform(random, random_context, &azimuth)) != ALEA_OK)
             return err;
-        double energy_lab = energy;
-        double mu_lab = mu;
-        if (reaction->center_of_mass)
-            cm_neutron_to_lab(evaluation->incident.energy, nuc->awr,
-                              energy, mu, &energy_lab, &mu_lab);
         alea_nuc_particle_state_t particle = evaluation->incident;
         particle.energy = energy_lab;
         alea_nuc_rotate_direction_internal(

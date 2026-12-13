@@ -106,6 +106,80 @@ static double eval_tabulated_yield(const alea_nuc_nuclide_t* nuc, int loc, doubl
     return result;
 }
 
+/* Collapse must reject bad TYR data instead of accepting the historical
+ * one-neutron fallback of alea_nuc_reaction_yield. Read the selected reaction
+ * directly and leave the borrowed ACE table (including decode flags) intact. */
+alea_error_t alea_nuc_mg_yield(const alea_nuc_nuclide_t* nuc,
+    const alea_nuc_reaction_t* reaction, double energy, double* yield,
+    double* next_knot) {
+    if (!isfinite(energy) || reaction->ty == INT_MIN) return ALEA_ERR_INVALID_ARG;
+    int ty = abs(reaction->ty);
+    if (next_knot) *next_knot = INFINITY;
+    if (ty <= 4) {
+        *yield = ty;
+        return ALEA_OK;
+    }
+    if (ty <= 100) return ALEA_ERR_UNSUPPORTED;
+
+    /* TYR=101 references the first word of the one-based DLW block. */
+    const alea_nuc_ace_table_t* raw = &nuc->raw;
+    int base = raw->jxs[10];
+    if (!raw->xss || base < 1 || base > raw->xss_length ||
+        ty-101 > raw->xss_length-base) return ALEA_ERR_INVALID_ARG;
+    int offset = (base-1) + (ty-101);
+    int available = raw->xss_length - offset;
+    const double* table = raw->xss + offset;
+    if (available < 4 || !(table[0] >= 0 && table[0] <= (available-4)/2) ||
+        table[0] != trunc(table[0])) return ALEA_ERR_INVALID_ARG;
+    int nr = (int)table[0];
+    const double* nbt = table + 1;
+    const double* codes = nbt + nr;
+    double count = codes[nr];
+    if (!(count >= 1 && count <= (available-2-2*nr)/2) || count != trunc(count))
+        return ALEA_ERR_INVALID_ARG;
+    int n = (int)count;
+    const double* x = codes + nr + 1;
+    const double* y = x + n;
+    for (int j = 0; j < nr; ++j) {
+        if (!(nbt[j] > (j ? nbt[j-1] : 1) && nbt[j] <= n) ||
+            nbt[j] != trunc(nbt[j]) || !(codes[j] >= 1 && codes[j] <= 5) ||
+            codes[j] != trunc(codes[j])) return ALEA_ERR_INVALID_ARG;
+    }
+    if (nr && nbt[nr-1] != n) return ALEA_ERR_INVALID_ARG;
+
+    int region = 0, upper = 0, code = 2;
+    for (int i = 0; i < n; ++i) {
+        if (!isfinite(x[i]) || x[i] < 0 || !isfinite(y[i]) || y[i] < 0 ||
+            (i && x[i] <= x[i-1])) return ALEA_ERR_INVALID_ARG;
+        if (i) {
+            if (nr && i+1 > nbt[region]) ++region;
+            int interpolation = nr ? (int)codes[region] : 2;
+            if (((interpolation == 3 || interpolation == 5) && x[i-1] == 0) ||
+                (interpolation >= 4 && (y[i-1] == 0 || y[i] == 0)))
+                return ALEA_ERR_INVALID_ARG;
+            if (x[i-1] <= energy && energy < x[i]) code = interpolation;
+        }
+        if (x[i] <= energy) upper = i+1;
+    }
+    if (next_knot && upper < n) *next_knot = x[upper];
+    if (!upper || upper == n) {
+        *yield = y[upper ? n-1 : 0];
+        return ALEA_OK;
+    }
+
+    /* The excess source max(yield-1,0) has an extra corner at unit yield. */
+    double a = y[upper-1], b = y[upper], lo = x[upper-1], hi = x[upper];
+    if (next_knot && code != 1 && ((a < 1 && b > 1) || (a > 1 && b < 1))) {
+        double f = code >= 4 ? -log(a)/(log(b)-log(a)) : (1-a)/(b-a);
+        double crossing = code == 3 || code == 5
+            ? exp(log(lo) + f*(log(hi)-log(lo))) : lo + f*(hi-lo);
+        if (crossing > energy && crossing < hi) *next_knot = crossing;
+    }
+    alea_error_t error = alea_nuc_interp_pair(lo, hi, a, b, energy, code, yield);
+    if (error != ALEA_OK) return error;
+    return isfinite(*yield) && *yield >= 0 ? ALEA_OK : ALEA_ERR_INVALID_ARG;
+}
+
 double alea_nuc_reaction_yield(const alea_nuc_nuclide_t* nuc, int mt, double energy) {
     if (!nuc) return 0.0;
 

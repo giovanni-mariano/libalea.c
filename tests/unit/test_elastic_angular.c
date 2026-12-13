@@ -152,4 +152,156 @@ TEST(linear_angular_law_with_cutoff) {
     ASSERT_NEAR(row[0] + row[1], 15.0 / 16.0, 2e-15);
 }
 
+TEST(level_cm_isotropic_group_moments) {
+    const double bounds[] = {8.0, 4.0, 0.0};
+    double row[2 * 2] = {0.0};
+    ASSERT_EQ(alea_nuc_level_project(NULL, 2.0, 1.0, bounds, 2, 1,
+                                    1.0, row), ALEA_OK);
+    for (size_t g = 0; g < 2; g++) {
+        double a = fmax(1.0, bounds[g + 1]), b = bounds[g];
+        /* Isotropy gives dE/8 on [1, 9] with mu_lab = (E + 3)/(4 sqrt(E)). */
+        ASSERT_NEAR(row[g], (b - a) / 8.0, 2e-15);
+        ASSERT_NEAR(row[2 + g], ((2.0 / 3.0) * (b * sqrt(b) - a * sqrt(a)) +
+                                6.0 * (sqrt(b) - sqrt(a))) / 32.0, 2e-15);
+    }
+}
+
+TEST(level_lab_linear_angular_law_at_edge) {
+    double cosine[] = {-1.0, 1.0};
+    double pdf[] = {0.0, 1.0};
+    double cdf[] = {0.0, 1.0};
+    alea_nuc_angular_point_t point = {
+        .type = ALEA_NUC_ANG_TABULAR, .interpolation = 2, .n_cosines = 2,
+        .cosine = cosine, .pdf = pdf, .cdf = cdf,
+    };
+    const double bounds[] = {9.0, 4.0, 1.0};
+    double row[33 * 2] = {0.0};
+    row[0] = 0.125;
+    ASSERT_EQ(alea_nuc_level_project(&point, 0.0, 2.0, bounds, 2, 32,
+                                    3.0, row), ALEA_OK);
+    ASSERT_EQ(row[0], 3.125);
+    ASSERT_NEAR(row[2], 1.0, 2e-15);
+    /* The angular density is (P0 + P1)/2. */
+    for (size_t l = 2; l <= 32; l++) ASSERT_NEAR(row[2 * l], 0.0, 2e-15);
+    for (size_t l = 0; l <= 32; l++) ASSERT_EQ(row[2 * l + 1], 0.0);
+
+    /* This speed squares to just above the highest edge, even though
+     * rounding the energy to double would put it on the edge. */
+    const double near_bounds[] = {1.0 + 0x1p-51, 1.0};
+    double outside = 0.0;
+    ASSERT_EQ(alea_nuc_level_project(&point, 0.0, 1.0 + 0x1p-52, near_bounds, 1, 0,
+                                    1.0, &outside), ALEA_OK);
+    ASSERT_EQ(outside, 0.0);
+}
+
+TEST(level_zero_outgoing_speed) {
+    const double bounds[] = {9.0, 4.0, 0.0};
+    double row[3 * 2] = {0.0};
+    ASSERT_EQ(alea_nuc_level_project(NULL, 2.0, 0.0, bounds, 2, 2,
+                                    2.5, row), ALEA_OK);
+    ASSERT_EQ(alea_nuc_level_project(NULL, 0.0, 0.0, bounds, 2, 2,
+                                    1.5, row), ALEA_OK);
+    for (size_t l = 0; l <= 2; l++) ASSERT_EQ(row[2 * l], 2.5);
+    ASSERT_EQ(row[1], 1.5);
+    ASSERT_NEAR(row[3], 0.0, 2e-15);
+    ASSERT_NEAR(row[5], 0.0, 2e-15);
+
+    double outside = 0.0;
+    ASSERT_EQ(alea_nuc_level_project(NULL, 1.0, 0.0, bounds, 1, 0,
+                                    1.0, &outside), ALEA_OK);
+    ASSERT_EQ(outside, 0.0);
+}
+
+TEST(level_cm_atoms_at_group_edges) {
+    double cosine[33];
+    alea_nuc_angular_point_t point = {
+        .type = ALEA_NUC_ANG_EQUIPROBABLE, .n_cosines = 33, .cosine = cosine,
+    };
+    const double bounds[] = {9.0, 5.0, 1.0, 0.0};
+    const size_t expected_group[] = {1, 0, 0};
+    const double expected_mu[] = {1.0, 2.0 / sqrt(5.0), 1.0};
+    for (size_t j = 0; j < 3; j++) {
+        for (size_t i = 0; i < 33; i++) cosine[i] = (double)j - 1.0;
+        double row[2 * 3] = {0.0};
+        ASSERT_EQ(alea_nuc_level_project(&point, 2.0, 1.0, bounds, 3, 1,
+                                        1.0, row), ALEA_OK);
+        for (size_t g = 0; g < 3; g++) {
+            ASSERT_EQ(row[g], g == expected_group[j] ? 1.0 : 0.0);
+            ASSERT_NEAR(row[3 + g], g == expected_group[j] ? expected_mu[j] : 0.0, 2e-15);
+        }
+    }
+
+    /* The backward atom stops when the two speeds are equal. */
+    for (size_t i = 0; i < 33; i++) cosine[i] = -1.0;
+    double stopped[2] = {0.0};
+    ASSERT_EQ(alea_nuc_level_project(&point, 1.0, 1.0, bounds + 2, 1, 1,
+                                    1.0, stopped), ALEA_OK);
+    ASSERT_EQ(stopped[0], 1.0);
+    ASSERT_EQ(stopped[1], 1.0);
+}
+
+TEST(level_cm_atoms_resolve_a_small_boost_at_an_edge) {
+    double cosine[33];
+    for (size_t i = 0; i < 33; i++) cosine[i] = i < 17 ? -1.0 : 1.0;
+    alea_nuc_angular_point_t point = {
+        .type = ALEA_NUC_ANG_EQUIPROBABLE, .n_cosines = 33, .cosine = cosine,
+    };
+    const double bounds[] = {2.0, 1.0, 0.0};
+    double row[2 * 2] = {0.0};
+    ASSERT_EQ(alea_nuc_level_project(&point, 0x1p-70, 1.0, bounds, 2, 1,
+                                    1.0, row), ALEA_OK);
+    /* The continuous bin is split equally to double precision. */
+    ASSERT_EQ(row[0], 15.5 / 32.0);
+    ASSERT_EQ(row[1], 16.5 / 32.0);
+    ASSERT_NEAR(row[2], 15.25 / 32.0, 2e-15);
+    ASSERT_NEAR(row[3], -16.25 / 32.0, 2e-15);
+
+    double clipped = 0.0;
+    ASSERT_EQ(alea_nuc_level_project(&point, 0x1p-70, 1.0, bounds + 1, 1, 0,
+                                    1.0, &clipped), ALEA_OK);
+    ASSERT_EQ(clipped, 16.5 / 32.0);
+}
+
+TEST(level_cm_atom_just_below_transverse_edge) {
+    double cosine[33];
+    for (size_t i = 0; i < 33; i++) cosine[i] = -0x1p-70;
+    alea_nuc_angular_point_t point = {
+        .type = ALEA_NUC_ANG_EQUIPROBABLE, .n_cosines = 33, .cosine = cosine,
+    };
+    const double bounds[] = {4.0, 2.0, 0.0};
+    double row[2] = {0.0};
+    /* With equal unit speeds the energy is 2 + 2 mu. */
+    ASSERT_EQ(alea_nuc_level_project(&point, 1.0, 1.0, bounds, 2, 0,
+                                    1.0, row), ALEA_OK);
+    ASSERT_EQ(row[0], 0.0);
+    ASSERT_EQ(row[1], 1.0);
+}
+
+TEST(level_cm_atom_with_energy_within_roundoff_of_an_edge) {
+    /* Exact arithmetic on the binary inputs puts the first atom above
+     * its edge and the second below. */
+    const struct {
+        double translation, outgoing, mu, edge;
+        size_t group;
+    } cases[] = {
+        {0x1.d67e5da2ef7b3p-9, 0x1.3c387154d8974p-7, 0x1.27253768ffbe8p-2,
+         0x1.0833f1e87d760p-13, 0},
+        {0x1.43e7368423beap+7, 0x1.37cc916c614dep+8, -0x1.0cd6bf609e138p-1,
+         0x1.1312269b1fdd6p+16, 1},
+    };
+    double cosine[33];
+    alea_nuc_angular_point_t point = {
+        .type = ALEA_NUC_ANG_EQUIPROBABLE, .n_cosines = 33, .cosine = cosine,
+    };
+    for (size_t j = 0; j < sizeof(cases) / sizeof(cases[0]); j++) {
+        for (size_t i = 0; i < 33; i++) cosine[i] = cases[j].mu;
+        const double bounds[] = {4.0 * cases[j].edge, cases[j].edge, 0.0};
+        double row[2] = {0.0};
+        ASSERT_EQ(alea_nuc_level_project(&point, cases[j].translation, cases[j].outgoing,
+                                        bounds, 2, 0, 1.0, row), ALEA_OK);
+        ASSERT_EQ(row[cases[j].group], 1.0);
+        ASSERT_EQ(row[1 - cases[j].group], 0.0);
+    }
+}
+
 TEST_MAIN()

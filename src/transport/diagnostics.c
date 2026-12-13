@@ -43,6 +43,8 @@ typedef struct {
     double* scattered;
     double* contribution;
     alea_detector_result_t* result;
+    const double* excess;
+    double* multiplication;
 } detector_run_t;
 
 typedef struct {
@@ -249,8 +251,9 @@ static alea_error_t solve_detector(const alea_rr_tracks_t* tracks,
     double* forward = fields;
     double* detector = fields + entries;
     double* adjoint = fields + 2*entries;
-    error = alea_rr_iterate(tracks, problem, options->max_iterations, options->tolerance,
-                           flux, volumes, &run->result->forward, NULL, forward);
+    error = alea_rr_iterate_production(tracks, problem, options->max_iterations,
+        options->tolerance, flux, volumes, &run->result->forward, NULL, forward,
+        run->excess, run->multiplication);
     if (error != ALEA_OK || !run->result->forward.converged) goto done;
     error = trace_aperture(run, forward, detector);
     if (error != ALEA_OK) goto done;
@@ -281,10 +284,11 @@ done:
     return error;
 }
 
-alea_error_t alea_detector_response(alea_system_t* sys,
+static alea_error_t detector_response(alea_system_t* sys,
     const alea_direct_problem_t* detector, size_t order, const double* source,
     const alea_random_ray_options_t* options, double* direct, double* scattered,
-    double* contribution, alea_detector_result_t* result) {
+    double* contribution, alea_detector_result_t* result,
+    const double* excess, double* multiplication) {
     if (result) *result = (alea_detector_result_t){0};
     if (!sys || !detector || !options || !source || !direct || !scattered ||
         !contribution || !result) return ALEA_ERR_NULL_ARG;
@@ -301,16 +305,39 @@ alea_error_t alea_detector_response(alea_system_t* sys,
     detector_run_t run = {
         .sys = sys, .detector = detector, .sphere = options, .order = order,
         .direct = direct, .scattered = scattered, .contribution = contribution,
-        .result = result
+        .result = result, .excess = excess, .multiplication = multiplication
     };
     memset(scattered, 0, count * sizeof(double));
     memset(contribution, 0, count * sizeof(double));
-    error = alea_rr_with_tracks(sys, &problem, options, solve_detector, &run);
+    error = alea_rr_with_tracks(sys, &problem, options, excess, solve_detector, &run);
     if (error != ALEA_OK || !result->forward.converged || !result->adjoint.converged) {
         memset(direct, 0, count * sizeof(double));
         memset(scattered, 0, count * sizeof(double));
         memset(contribution, 0, count * sizeof(double));
         result->rate = 0;
+        if (multiplication) *multiplication = 0;
     }
     return error;
+}
+
+alea_error_t alea_detector_response(alea_system_t* sys,
+    const alea_direct_problem_t* detector, size_t order, const double* source,
+    const alea_random_ray_options_t* options, double* direct, double* scattered,
+    double* contribution, alea_detector_result_t* result) {
+    return detector_response(sys, detector, order, source, options, direct, scattered,
+        contribution, result, NULL, NULL);
+}
+
+alea_error_t alea_detector_response_production(alea_system_t* sys,
+    const alea_direct_problem_t* detector, size_t order, const double* source,
+    const alea_random_ray_options_t* options, double* direct, double* scattered,
+    double* contribution, alea_detector_result_t* result,
+    const double* excess, double* multiplication) {
+    if (multiplication) *multiplication = 0;
+    if (!excess || !multiplication) {
+        if (result) *result = (alea_detector_result_t){0};
+        return ALEA_ERR_NULL_ARG;
+    }
+    return detector_response(sys, detector, order, source, options, direct, scattered,
+        contribution, result, excess, multiplication);
 }

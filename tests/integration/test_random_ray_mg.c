@@ -196,4 +196,96 @@ TEST(random_ray_multigroup_rejects_invalid_moments_and_resets_outputs) {
     alea_destroy(sys);
 }
 
+TEST(random_ray_production_downscatter_balance_and_reciprocity) {
+    alea_system_t* sys = create_split_sphere();
+    ASSERT(sys);
+    double production[] = {0, 1.80, 0, 0};
+    const alea_mg_material_t materials[region_count] = {
+        {0}, {.total = (const double[]){1.40, 0.72}, .transfer = production}
+    };
+    const double excess[flux_count] = {0, 0, 0.55, 0};
+    alea_random_ray_problem_t problem = {
+        .region_count = region_count, .n_groups = group_count,
+        .materials = materials, .source = source
+    };
+    double forward[flux_count], adjoint[flux_count];
+    double volumes[region_count], adjoint_volumes[region_count];
+    alea_random_ray_result_t result;
+    double multiplication = -1;
+
+    ASSERT_EQ(alea_random_ray_multigroup(sys, &problem, &sphere, forward, volumes, &result),
+              ALEA_ERR_INVALID_ARG);
+    ASSERT_EQ(alea_random_ray_multigroup_production(sys, &problem, &sphere, forward,
+        volumes, &result, excess, &multiplication), ALEA_OK);
+    ASSERT(result.converged && forward[1] > 0 && result.leakage > 0);
+    ASSERT(multiplication > 0);
+    ASSERT_NEAR(multiplication, 0.55 * forward[2] * volumes[1], 1e-12);
+    ASSERT_NEAR(result.absorption, (0.15 * forward[2] + 0.72 * forward[3]) * volumes[1],
+                1e-12);
+    ASSERT_NEAR(result.emission, source[2] * volumes[1], 1e-12);
+    ASSERT_NEAR(result.emission + multiplication, result.absorption + result.leakage, 1e-10);
+
+    problem.adjoint = 1;
+    problem.source = response;
+    ASSERT_EQ(alea_random_ray_multigroup_production(sys, &problem, &sphere, adjoint,
+        adjoint_volumes, &result, excess, &multiplication), ALEA_OK);
+    ASSERT(result.converged && adjoint[2] > 0);
+    ASSERT(result.emission == 0 && result.absorption == 0 && result.leakage == 0);
+    ASSERT(multiplication == 0);
+    ASSERT_NEAR(response[1] * forward[1] * volumes[0],
+                source[2] * adjoint[2] * adjoint_volumes[1], 1e-10);
+
+    production[1] = nextafter(materials[1].total[0] + excess[2], INFINITY);
+    problem.adjoint = 0;
+    problem.source = source;
+    ASSERT_EQ(alea_random_ray_multigroup_production(sys, &problem, &sphere, forward,
+        volumes, &result, excess, &multiplication), ALEA_OK);
+    ASSERT(result.converged);
+    ASSERT(result.absorption == 0.72 * forward[3] * volumes[1]);
+    alea_destroy(sys);
+}
+
+TEST(random_ray_production_rejects_invalid_excess) {
+    alea_system_t* sys = create_split_sphere();
+    ASSERT(sys);
+    double production[] = {0, 1.80, 0, 0};
+    const alea_mg_material_t materials[region_count] = {
+        {0}, {.total = (const double[]){1.40, 0}, .transfer = production}
+    };
+    const alea_random_ray_problem_t problem = {
+        .region_count = region_count, .n_groups = group_count,
+        .materials = materials, .source = source
+    };
+    static const double invalid_excess[][flux_count] = {
+        {0, 0, -0.01, 0}, {0, 0, NAN, 0}, {0, 0, INFINITY, 0},
+        {0.1, 0, 0.55, 0}, /* void */
+        {0, 0, 0.55, 0.1}, /* zero incoming total */
+        {0, 0, 0.39, 0}    /* insufficient excess for the P0 row */
+    };
+    for (size_t i = 0; i < sizeof(invalid_excess) / sizeof(invalid_excess[0]); ++i) {
+        double flux[flux_count] = {1, 2, 3, 4};
+        double volumes[region_count] = {5, 6};
+        double multiplication = 7;
+        alea_random_ray_result_t result = {.converged = 1};
+        ASSERT_EQ(alea_random_ray_multigroup_production(sys, &problem, &sphere, flux,
+            volumes, &result, invalid_excess[i], &multiplication), ALEA_ERR_INVALID_ARG);
+        for (size_t j = 0; j < flux_count; ++j) ASSERT(flux[j] == 0);
+        for (size_t j = 0; j < region_count; ++j) ASSERT(volumes[j] == 0);
+        ASSERT(multiplication == 0 && !result.converged);
+    }
+
+    const double excess[flux_count] = {0, 0, 0.55, 0};
+    double flux[flux_count], volumes[region_count], multiplication = 7;
+    alea_random_ray_result_t result;
+    ASSERT_EQ(alea_random_ray_multigroup_production(sys, &problem, &sphere, flux,
+        volumes, &result, NULL, &multiplication), ALEA_ERR_NULL_ARG);
+    ASSERT(multiplication == 0);
+    ASSERT_EQ(alea_random_ray_multigroup_production(sys, &problem, &sphere, flux,
+        volumes, &result, excess, NULL), ALEA_ERR_NULL_ARG);
+    production[3] = 0.1;
+    ASSERT_EQ(alea_random_ray_multigroup_production(sys, &problem, &sphere, flux,
+        volumes, &result, excess, &multiplication), ALEA_ERR_INVALID_ARG);
+    alea_destroy(sys);
+}
+
 TEST_MAIN()
