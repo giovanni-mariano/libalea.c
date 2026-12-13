@@ -7,6 +7,57 @@
 #include <float.h>
 #include <math.h>
 
+/* These fixed-track fixtures exercise the one-group limit. */
+static alea_error_t iterate_mono(const alea_rr_tracks_t* tracks,
+    const alea_random_ray_region_t* regions, size_t count, size_t limit,
+    double tolerance, double* flux, alea_random_ray_result_t* result) {
+    alea_mg_material_t materials[2];
+    double source[2], volumes[2];
+    if (count > 2) return ALEA_ERR_INVALID_ARG;
+    for (size_t r = 0; r < count; ++r) {
+        materials[r].total = &regions[r].total;
+        materials[r].transfer = &regions[r].scatter;
+        source[r] = regions[r].source;
+    }
+    const alea_random_ray_problem_t problem = {
+        .region_count = count, .n_groups = 1, .materials = materials, .source = source
+    };
+    return alea_rr_iterate(tracks, &problem, limit, tolerance, flux, volumes, result);
+}
+
+TEST(random_ray_opposite_chords_p1_downscatter) {
+    /* One source group can scatter only into the second group. For the
+     * opposite directions P1 contributes +/-3 times the signed current. */
+    const alea_rr_tracks_t tracks = {
+        .ray_count = 2, .offsets = (const uint64_t[]){0, 1, 2},
+        .region_indices = (const size_t[]){0, 0},
+        .lengths = (const double[]){1, 3}, .weight = 0.5,
+        .directions = (const double[]){1, 0, 0, -1, 0, 0}
+    };
+    const alea_mg_material_t material = {
+        .total = (const double[]){1, 1},
+        .transfer = (const double[]){0, 0.3, 0, 0, 0, 0.08, 0, 0}
+    };
+    alea_random_ray_problem_t problem = {
+        .region_count = 1, .n_groups = 2, .order = 1, .materials = &material,
+        .source = (const double[]){1, 0}
+    };
+    double flux[2], volume;
+    alea_random_ray_result_t result;
+    double a = exp(-1.0), b = 2 + exp(-3.0);
+    double scalar = (a + b)/4, current = (a - b)/4;
+    double downscatter = 0.3*scalar*scalar + 3*0.08*current*current;
+    for (int adjoint = 0; adjoint <= 1; ++adjoint) {
+        problem.adjoint = adjoint;
+        if (adjoint) problem.source = (const double[]){0, 1};
+        ASSERT_EQ(alea_rr_iterate(&tracks, &problem, 5, 1e-12, flux, &volume, &result),
+                  ALEA_OK);
+        ASSERT(result.converged);
+        ASSERT_NEAR(flux[adjoint], scalar, 1e-14);
+        ASSERT_NEAR(flux[1-adjoint], downscatter, 1e-14);
+    }
+}
+
 TEST(random_ray_iteration_scattering_fixed_point) {
     const alea_rr_tracks_t tracks = {
         .ray_count = 2,
@@ -19,7 +70,7 @@ TEST(random_ray_iteration_scattering_fixed_point) {
     const double tolerance = 1e-13;
     double flux = 99.0;
     alea_random_ray_result_t result = {0};
-    ASSERT_EQ(alea_rr_iterate(&tracks, &region, 1, 200, tolerance, &flux, &result),
+    ASSERT_EQ(iterate_mono(&tracks, &region, 1, 200, tolerance, &flux, &result),
               ALEA_OK);
 
     /* The two rays have vacuum inflow and lengths 1 and 3. For unit source
@@ -50,7 +101,7 @@ TEST(random_ray_iteration_absorber_in_one_sweep) {
     const alea_random_ray_region_t regions[] = {{.source = 2.0}, {.total = 0.5}};
     double flux[] = {99.0, 99.0};
     alea_random_ray_result_t result = {0};
-    ASSERT_EQ(alea_rr_iterate(&tracks, regions, 2, 1, 1e-12, flux, &result), ALEA_OK);
+    ASSERT_EQ(iterate_mono(&tracks, regions, 2, 1, 1e-12, flux, &result), ALEA_OK);
 
     const double attenuation = exp(-1.0);
     ASSERT_EQ(result.converged, 1);
@@ -75,7 +126,7 @@ TEST(random_ray_iteration_missed_region) {
     const alea_random_ray_region_t regions[] = {{.source = 1.0}, {.source = 0.0}};
     double flux[2] = {0};
     alea_random_ray_result_t result = {0};
-    ASSERT_EQ(alea_rr_iterate(&tracks, regions, 2, 5, 1e-12, flux, &result),
+    ASSERT_EQ(iterate_mono(&tracks, regions, 2, 5, 1e-12, flux, &result),
               ALEA_ERR_INVALID_STATE);
 }
 
@@ -93,7 +144,7 @@ TEST(random_ray_iteration_limit) {
     };
     double flux[] = {99.0, 99.0};
     alea_random_ray_result_t result = {0};
-    ASSERT_EQ(alea_rr_iterate(&tracks, regions, 2, 2, 1e-12, flux, &result), ALEA_OK);
+    ASSERT_EQ(iterate_mono(&tracks, regions, 2, 2, 1e-12, flux, &result), ALEA_OK);
 
     const double path = -expm1(-2.0);
     const double first_flux = 1.0 - path / 2.0;
@@ -121,7 +172,7 @@ TEST(random_ray_iteration_zero_flux) {
     const alea_random_ray_region_t region = {.total = 1.0, .scatter = 1.0};
     double flux = 99.0;
     alea_random_ray_result_t result = {0};
-    ASSERT_EQ(alea_rr_iterate(&tracks, &region, 1, 5, 1e-12, &flux, &result), ALEA_OK);
+    ASSERT_EQ(iterate_mono(&tracks, &region, 1, 5, 1e-12, &flux, &result), ALEA_OK);
     ASSERT_EQ(result.converged, 1);
     ASSERT_EQ(result.iterations, 1);
     ASSERT(result.residual == 0.0 && flux == 0.0);
@@ -139,7 +190,7 @@ TEST(random_ray_iteration_nonfinite_segment) {
     const alea_random_ray_region_t region = {.source = DBL_MAX / 2.0};
     double flux = 0.0;
     alea_random_ray_result_t result = {0};
-    ASSERT_EQ(alea_rr_iterate(&tracks, &region, 1, 5, 1e-12, &flux, &result),
+    ASSERT_EQ(iterate_mono(&tracks, &region, 1, 5, 1e-12, &flux, &result),
               ALEA_ERR_OVERFLOW);
 }
 

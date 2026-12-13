@@ -156,3 +156,48 @@ relative RMS flux errors against the one-region solution were 1.163%, 0.463%
 and 0.174% for 256, 2048 and 16384 chords respectively. The largest relative
 particle imbalance was below 3.3e-13. Spatial discretization error and
 collimated detector accuracy require separate benchmarks.
+
+## D012 Anisotropic scattering for fast neutrons
+
+2026-12-13 · Agreed
+
+Anisotropic scattering is required for fast-neutron diagnostics. D011's
+isotropic treatment is the initial benchmark. Phase 2 must preserve ray
+directions and allow group transfer moments so phase 5 can extend both
+sweeps. Select the angular order from convergence of the measured response,
+including the scattered component, for each diagnostic.
+
+## D013 Multigroup sweeps and angular moment convention
+
+2026-12-13 · Implemented in phase 2 · Updates [D012](#d012-anisotropic-scattering-for-fast-neutrons)
+
+Implement anisotropic scattering alongside the multigroup transpose so both
+use a common projection and reconstruction. The [API](../include/alea_random_ray.h)
+uses forward transfer blocks indexed by degree, incoming group and outgoing
+group. Supply integrals against Legendre polynomials. Real spherical harmonics
+normalized under $d\Omega/(4\pi)$ supply the $2l+1$ reconstruction factor.
+The adjoint reverses segment order, retains the physical forward direction
+and transposes the energy transfer at every degree.
+
+Use the same sampled chords and returned volumes for the discrete reciprocity
+test. For region $r$ and group $g$, compare $\sum V_r D_{rg}\phi_{rg}$
+with $\sum V_r S_{rg}\bar\psi^\dagger_{rg}$. The adjoint output is the
+angular mean importance. External sources and responses are isotropic.
+
+The [two-region test](../tests/integration/test_random_ray_mg.c) uses
+asymmetric transfer and signed first moments. A separate three-direction
+downscatter check against direct Legendre evaluation covered orders 0–32 in
+both modes. These synthetic checks establish numerical conventions. Phase 5
+still requires representative nuclear data and detector-level validation.
+
+## D014 Generate diagnostic multigroup data in ALEA
+
+2026-12-13 · Agreed
+
+Build on [continuous-energy collapse](../src/nucdata/multigroup.c) to generate
+group-to-group angular moments for the chosen diagnostic. Fixed external
+libraries can provide comparison cases. The diagnostic determines the energy
+resolution, weighting spectrum and angular order. Validate degree zero and
+signed higher moments against the same underlying reaction laws. The current
+solver bounds total outgoing scattering by removal, so address neutron
+multiplication explicitly before using production data with yields above one.

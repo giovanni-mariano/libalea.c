@@ -68,6 +68,31 @@ attributes the measured rate to the emitting plasma region and group.
    initialization errors on internal rays. Test convergence with inactive
    length, coverage and ray density.
 
+### Required anisotropic scattering
+
+Fast-neutron diagnostics require anisotropic scattering in both forward and
+adjoint transport. The [multigroup API](../include/alea_random_ray.h) accepts
+caller-supplied Legendre transfer moments through order 32. Phase 2 includes
+angular moment accumulation and directional source reconstruction. Keep the
+isotropic ($P_0$) path as a regression case.
+
+### Phase 5 nuclear data generation
+
+ALEA must generate the multigroup data needed by the diagnostic from
+continuous-energy nuclear data. Start with neutron elastic scattering using
+the evaluated angular law. For each incident group, weight the joint outgoing
+energy and laboratory scattering cosine distribution by the incident spectrum
+and reaction cross section. Accumulate Legendre moments within each outgoing
+group, normalize by incident group fluence and combine nuclides by number density.
+Record library version, temperature, group edges, spectrum and angular order.
+
+Extend coverage to inelastic scattering, neutron multiplication, photon
+transport and prompt photon production. Support multiplicity-weighted
+production separately from removal before admitting multiplying channels.
+Report unsupported reaction laws explicitly. Validate against independent
+group processing and continuous-energy responses. Refine angular order and
+group structure separately and check channel spectra and scattered rates.
+
 ### Detector response and ray sampling
 
 Begin with a finite planar aperture, angular acceptance and energy-dependent
@@ -165,10 +190,10 @@ uncertainty in folded signals from correlated matrix entries.
 | Phase | Deliverable | Acceptance check |
 | --- | --- | --- |
 | 1 | Shared segment kernel and forward Random Ray | Analytical vacuum and absorber cases, isotropic scattering balance and refinement |
-| 2 | Multigroup adjoint Random Ray | Weighted transpose test with asymmetric transfer and forward–adjoint reciprocity |
+| 2 | Multigroup forward and adjoint Random Ray with direction-aware tracks | Weighted transpose test with asymmetric transfer and forward–adjoint reciprocity |
 | 3 | Finite detector and direct Green matrix | Solid angle, slab attenuation, collimator edge and refined quadrature |
 | 4 | Scattered response and paired contribution sweeps | Component closure, folded response against forward runs and absorption perturbation |
-| 5 | Anisotropic scattering and prompt neutron–gamma coupling | Independent multigroup comparison and secondary production balance |
+| 5 | Generate anisotropic multigroup data and couple prompt neutron–gamma transport | Independent multigroup comparison and secondary production balance |
 | 6 | Simplified tokamak camera, then ITER E-lite if available | Compare channel spectra, direct signal, background and cross-talk with forward continuous-energy Monte Carlo |
 
 Track response convergence, missed regions, independent replicate variability,

@@ -11,12 +11,33 @@
 static const double pi = 3.14159265358979323846;
 
 static alea_error_t validate_model(alea_system_t* sys,
-    const alea_random_ray_region_t* regions, size_t count) {
-    for (size_t i = 0; i < count; ++i) {
-        const alea_random_ray_region_t* r = &regions[i];
-        if (!isfinite(r->source) || !isfinite(r->total) || !isfinite(r->scatter) ||
-            r->source < 0 || r->scatter < 0 || r->scatter > r->total)
+    const alea_random_ray_problem_t* problem) {
+    size_t groups = problem->n_groups;
+    for (size_t i = 0; i < problem->region_count; ++i) {
+        const alea_mg_material_t* material = &problem->materials[i];
+        if ((material->total == NULL) != (material->transfer == NULL))
             return ALEA_ERR_INVALID_ARG;
+        for (size_t g = 0; g < groups; ++g) {
+            double q = problem->source[i*groups + g];
+            if (!isfinite(q) || q < 0) return ALEA_ERR_INVALID_ARG;
+            if (!material->total) continue;
+            double total = material->total[g];
+            if (!isfinite(total) || total < 0) return ALEA_ERR_INVALID_ARG;
+            double scattering = 0;
+            for (size_t h = 0; h < groups; ++h) {
+                size_t entry = g*groups + h;
+                double zeroth = material->transfer[entry];
+                if (!isfinite(zeroth) || zeroth < 0) return ALEA_ERR_INVALID_ARG;
+                scattering += zeroth;
+                for (size_t l = 1; l <= problem->order; ++l) {
+                    double moment = material->transfer[l*groups*groups + entry];
+                    if (!isfinite(moment) || fabs(moment) > zeroth)
+                        return ALEA_ERR_INVALID_ARG;
+                }
+            }
+            if (!isfinite(scattering) || scattering > total * (1 + 1e-13))
+                return ALEA_ERR_INVALID_ARG;
+        }
         alea_cell_info_t cell;
         if (alea_cell_get_info(sys, i, &cell) != 0) return ALEA_ERR_INVALID_STATE;
         if (cell.universe_id != 0 || cell.fill_universe > 0 || cell.lat_type)
@@ -66,8 +87,8 @@ static alea_error_t sample_chords(const alea_random_ray_options_t* options,
 /* Batch tracing has one common distance limit. Clip each row to its own
  * chord before iterating and require continuous coverage, including void. */
 static alea_error_t solve_tracks(alea_system_t* sys, const alea_raycast_batch_result_t* batch,
-    const double* chords, const alea_random_ray_options_t* options,
-    const alea_random_ray_region_t* regions, size_t count, double* flux,
+    const double* chords, const double* directions, const alea_random_ray_options_t* options,
+    const alea_random_ray_problem_t* problem, double* flux, double* volumes,
     alea_random_ray_result_t* result) {
     size_t n = alea_raycast_batch_segment_count(batch);
     if (!n) return ALEA_ERR_INVALID_STATE;
@@ -94,7 +115,7 @@ static alea_error_t solve_tracks(alea_system_t* sys, const alea_raycast_batch_re
             /* A rounded launch point can lie just outside a coincident surface. */
             if (position == 0 && ids[j] < 0 && exit_t[j] <= epsilon) continue;
             int index = alea_cell_find(sys, ids[j]);
-            if (index < 0 || (size_t)index >= count) goto done;
+            if (index < 0 || (size_t)index >= problem->region_count) goto done;
             double end = fmin(exit_t[j], chords[i]);
             if (!(end > position)) goto done;
             indices[used] = (size_t)index;
@@ -108,12 +129,12 @@ static alea_error_t solve_tracks(alea_system_t* sys, const alea_raycast_batch_re
     /* With 4pi-scaled angular flux, the boundary measure per ray is
      * surface area times pi / (4pi N), i.e. projected area / N. */
     const alea_rr_tracks_t tracks = {
-        .ray_count = options->ray_count, .offsets = offsets,
+        .ray_count = options->ray_count, .offsets = offsets, .directions = directions,
         .region_indices = indices, .lengths = lengths,
         .weight = pi * options->radius * options->radius / options->ray_count
     };
-    error = alea_rr_iterate(&tracks, regions, count, options->max_iterations,
-                            options->tolerance, flux, result);
+    error = alea_rr_iterate(&tracks, problem, options->max_iterations,
+                            options->tolerance, flux, volumes, result);
 done:
     free(lengths);
     free(indices);
@@ -121,16 +142,26 @@ done:
     return error;
 }
 
-alea_error_t alea_random_ray_forward(alea_system_t* sys,
-    const alea_random_ray_region_t* regions, size_t count,
-    const alea_random_ray_options_t* options, double* flux,
-    alea_random_ray_result_t* result) {
+alea_error_t alea_random_ray_multigroup(alea_system_t* sys,
+    const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
+    double* flux, double* volumes, alea_random_ray_result_t* result) {
     if (result) *result = (alea_random_ray_result_t){0};
-    if (count > SIZE_MAX / sizeof(*flux)) return ALEA_ERR_OVERFLOW;
-    if (flux) memset(flux, 0, count * sizeof(*flux));
-    if (!sys || !regions || !options || !flux || !result) return ALEA_ERR_NULL_ARG;
+    if (!sys || !problem || !options || !flux || !volumes || !result)
+        return ALEA_ERR_NULL_ARG;
+    size_t count = problem->region_count;
+    size_t groups = problem->n_groups;
+    if (!groups || !count || count != alea_cell_count(sys)) return ALEA_ERR_INVALID_ARG;
+    if (count > SIZE_MAX / sizeof(double) / groups ||
+        groups > SIZE_MAX / sizeof(double) / groups) return ALEA_ERR_OVERFLOW;
+    memset(flux, 0, count * groups * sizeof(*flux));
+    memset(volumes, 0, count * sizeof(*volumes));
+    if (!problem->materials || !problem->source) return ALEA_ERR_NULL_ARG;
+    if (problem->order > ALEA_RANDOM_RAY_MAX_ORDER ||
+        (problem->adjoint != 0 && problem->adjoint != 1)) return ALEA_ERR_INVALID_ARG;
+    if (groups > SIZE_MAX / sizeof(double) / groups / (problem->order + 1))
+        return ALEA_ERR_OVERFLOW;
     size_t rays = options->ray_count;
-    if (!count || count != alea_cell_count(sys) || !rays || !options->max_iterations ||
+    if (!rays || !options->max_iterations ||
         !isfinite(options->tolerance) || options->tolerance <= 0 ||
         options->tolerance >= 1 || !(options->radius > 0) ||
         !isfinite(pi * options->radius * options->radius))
@@ -138,7 +169,7 @@ alea_error_t alea_random_ray_forward(alea_system_t* sys,
     for (int k = 0; k < 3; ++k)
         if (!isfinite(options->center[k])) return ALEA_ERR_INVALID_ARG;
     if (rays > SIZE_MAX / (7 * sizeof(double))) return ALEA_ERR_OVERFLOW;
-    alea_error_t error = validate_model(sys, regions, count);
+    alea_error_t error = validate_model(sys, problem);
     if (error != ALEA_OK) return error;
 
     double* origins = malloc(7 * rays * sizeof(double));
@@ -155,12 +186,47 @@ alea_error_t alea_random_ray_forward(alea_system_t* sys,
             rays, 2*options->radius, &request, batch) != 0)
         error = ALEA_ERR_INVALID_STATE;
     if (error == ALEA_OK)
-        error = solve_tracks(sys, batch, chords, options, regions, count, flux, result);
+        error = solve_tracks(sys, batch, chords, directions, options, problem,
+                             flux, volumes, result);
     alea_raycast_batch_result_destroy(batch);
     free(origins);
     if (error != ALEA_OK) {
-        memset(flux, 0, count * sizeof(*flux));
+        memset(flux, 0, count * groups * sizeof(*flux));
+        memset(volumes, 0, count * sizeof(*volumes));
         *result = (alea_random_ray_result_t){0};
     }
+    return error;
+}
+
+alea_error_t alea_random_ray_forward(alea_system_t* sys,
+    const alea_random_ray_region_t* regions, size_t count,
+    const alea_random_ray_options_t* options, double* flux,
+    alea_random_ray_result_t* result) {
+    if (result) *result = (alea_random_ray_result_t){0};
+    if (count > SIZE_MAX / sizeof(*flux)) return ALEA_ERR_OVERFLOW;
+    if (flux) memset(flux, 0, count * sizeof(*flux));
+    if (!sys || !regions || !options || !flux || !result) return ALEA_ERR_NULL_ARG;
+    if (!count || count != alea_cell_count(sys)) return ALEA_ERR_INVALID_ARG;
+    if (count > SIZE_MAX / sizeof(alea_mg_material_t)) return ALEA_ERR_OVERFLOW;
+    for (size_t i = 0; i < count; ++i)
+        if (regions[i].scatter > regions[i].total) return ALEA_ERR_INVALID_ARG;
+    alea_mg_material_t* materials = malloc(count * sizeof(*materials));
+    double* source = malloc(count * sizeof(*source));
+    double* volumes = malloc(count * sizeof(*volumes));
+    alea_error_t error = ALEA_ERR_OUT_OF_MEMORY;
+    if (materials && source && volumes) {
+        for (size_t i = 0; i < count; ++i) {
+            materials[i].total = &regions[i].total;
+            materials[i].transfer = &regions[i].scatter;
+            source[i] = regions[i].source;
+        }
+        const alea_random_ray_problem_t problem = {
+            .region_count = count, .n_groups = 1, .materials = materials, .source = source
+        };
+        error = alea_random_ray_multigroup(sys, &problem, options, flux, volumes, result);
+    }
+    free(volumes);
+    free(source);
+    free(materials);
     return error;
 }

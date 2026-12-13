@@ -4,6 +4,7 @@
 #define ALEA_RANDOM_RAY_H
 
 #include "alea.h"
+#include "alea_multigroup.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,6 +29,37 @@ typedef struct {
     double emission, absorption, leakage; /* rates in particles/s on sampled tracks */
     int converged;
 } alea_random_ray_result_t;
+
+#define ALEA_RANDOM_RAY_MAX_ORDER 32
+
+typedef struct {
+    size_t region_count, n_groups, order;
+    /* One material per region. Extend transfer to [order+1][incoming][outgoing]
+     * in degree-major order. Each entry is the integral against P_l(mu)
+     * in 1/cm, excluding the reconstruction factor (2l+1). The degree-zero
+     * block follows alea_mg_material_t. Both pointers NULL denote vacuum. */
+    const alea_mg_material_t* materials;
+    const double* source; /* [region][group], isotropic, group integrated */
+    int adjoint;          /* 0 forward, 1 adjoint */
+} alea_random_ray_problem_t;
+
+/** Fixed-chord transport with the same geometry and iteration limits as below.
+ * Forward source is emission density, output flux is scalar flux. Adjoint
+ * source is an isotropic response coefficient, output is mean importance over
+ * angle. Supply forward materials for both modes. Transfer must conserve or
+ * remove particles at degree zero. Higher moments can be signed.
+ *
+ * Required outputs are flux[region_count*n_groups] and sampled volumes in
+ * cm^3 [region_count]. Dot either solution with the opposite source weighted
+ * by these volumes, using identical options. No group-width or 4pi factor
+ * is needed. Residual includes every angular moment. Rate fields describe
+ * forward transport only and are zero in adjoint mode. Finite angular sampling
+ * can leave a balance defect for anisotropic scattering.
+ * All arrays are borrowed and disjoint. On error discard the outputs.
+ */
+alea_error_t alea_random_ray_multigroup(alea_system_t* sys,
+    const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
+    double* flux, double* volumes, alea_random_ray_result_t* result);
 
 /** Monoenergetic forward transport using one fixed random chord set per solve.
  * The sphere must be tiled by nonoverlapping cells, including explicit void.

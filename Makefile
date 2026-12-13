@@ -923,6 +923,8 @@ else
 endif
 
 # Unit tests
+$(BIN_DIR)/tests/unit/test_random_ray_basis$(EXEEXT): $(TRANSPORT_DIR)/random_ray_basis.h
+
 $(BIN_DIR)/tests/unit/test_characteristic$(EXEEXT) \
 $(BIN_DIR)/tests/integration/test_characteristic_tracks$(EXEEXT): $(TRANSPORT_DIR)/characteristic.h
 

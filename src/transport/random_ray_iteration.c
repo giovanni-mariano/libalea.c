@@ -3,104 +3,152 @@
 
 #include "random_ray_internal.h"
 #include "characteristic.h"
+#include "random_ray_basis.h"
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
-typedef struct {
-    double length;
-    double integral;
-    double source;
-} rr_region_sweep_t;
+/* For each angular degree, apply the same energy transfer to all 2l+1
+ * components. The real basis includes the Legendre reconstruction factor. */
+static void build_source(const alea_random_ray_problem_t* problem, size_t moments,
+                         const double* field, double* source) {
+    const size_t groups = problem->n_groups;
+    for (size_t r = 0; r < problem->region_count; ++r) {
+        const double* transfer = problem->materials[r].transfer;
+        for (size_t g = 0; g < groups; ++g) {
+            double* out = source + (r*groups + g)*moments;
+            memset(out, 0, moments * sizeof(double));
+            out[0] = problem->source[r*groups + g];
+            if (!transfer) continue;
+            for (size_t h = 0; h < groups; ++h) {
+                size_t entry = problem->adjoint ? g*groups + h : h*groups + g;
+                const double* in = field + (r*groups + h)*moments;
+                for (size_t l = 0; l <= problem->order; ++l) {
+                    double coefficient = transfer[l*groups*groups + entry];
+                    if (coefficient == 0) continue;
+                    for (size_t m = l*l; m < (l+1)*(l+1); ++m)
+                        out[m] += coefficient * in[m];
+                }
+            }
+        }
+    }
+}
+
+static double sweep(const alea_rr_tracks_t* tracks, const alea_random_ray_problem_t* problem,
+                    size_t moments, const double* source, double* integrals) {
+    double basis[(ALEA_RANDOM_RAY_MAX_ORDER+1)*(ALEA_RANDOM_RAY_MAX_ORDER+1)];
+    basis[0] = 1;
+    double outgoing = 0;
+    for (size_t ray = 0; ray < tracks->ray_count; ++ray) {
+        /* Reverse streaming retains the physical forward direction. Negating
+         * it here would change the sign of odd angular moments. */
+        if (problem->order)
+            alea_rr_basis(tracks->directions + 3*ray, problem->order, basis);
+        size_t begin = tracks->offsets[ray], end = tracks->offsets[ray+1];
+        for (size_t g = 0; g < problem->n_groups; ++g) {
+            double incoming = 0;
+            for (size_t k = 0; k < end - begin; ++k) {
+                size_t j = problem->adjoint ? end - 1 - k : begin + k;
+                size_t r = tracks->region_indices[j];
+                size_t base = (r*problem->n_groups + g)*moments;
+                const double* total = problem->materials[r].total;
+                double directional = 0;
+                for (size_t m = 0; m < moments; ++m)
+                    directional += basis[m] * source[base + m];
+                alea_characteristic_result_t segment = alea_characteristic_integrate(
+                    incoming, directional, total ? total[g] : 0, tracks->lengths[j]);
+                if (!isfinite(segment.outgoing) || !isfinite(segment.integral)) return NAN;
+                incoming = segment.outgoing;
+                for (size_t m = 0; m < moments; ++m)
+                    integrals[base + m] += basis[m] * segment.integral;
+            }
+            outgoing += incoming;
+        }
+    }
+    return outgoing;
+}
 
 alea_error_t alea_rr_iterate(const alea_rr_tracks_t* tracks,
-                            const alea_random_ray_region_t* regions,
-                            size_t region_count, size_t max_iterations,
-                            double tolerance, double* flux,
-                            alea_random_ray_result_t* result) {
-    if (region_count > SIZE_MAX / sizeof(rr_region_sweep_t))
+    const alea_random_ray_problem_t* problem, size_t max_iterations,
+    double tolerance, double* flux, double* volumes, alea_random_ray_result_t* result) {
+    const size_t groups = problem->n_groups;
+    const size_t regions = problem->region_count;
+    const size_t moments = (problem->order+1)*(problem->order+1);
+    if (regions > SIZE_MAX / sizeof(double) / 3 / moments / groups)
         return ALEA_ERR_OVERFLOW;
-    rr_region_sweep_t* sweep = calloc(region_count, sizeof(*sweep));
-    if (!sweep) return ALEA_ERR_OUT_OF_MEMORY;
-
-    for (uint64_t i = 0; i < tracks->offsets[tracks->ray_count]; ++i)
-        sweep[tracks->region_indices[i]].length += tracks->lengths[i];
-
+    size_t entries = regions * groups * moments;
+    double* field = calloc(3 * entries, sizeof(double));
+    if (!field) return ALEA_ERR_OUT_OF_MEMORY;
+    double* source = field + entries;
+    double* integrals = source + entries;
     alea_error_t error = ALEA_ERR_OVERFLOW;
     alea_random_ray_result_t report = {0};
-    int has_scattering = 0;
-    for (size_t r = 0; r < region_count; ++r) {
-        if (!isfinite(sweep[r].length)) goto done;
-        if (sweep[r].length <= 0.0) {
+
+    /* Keep raw lengths until the final sweep. Equal ray weights cancel in
+     * the projection from angular tracks to region-average moments. */
+    memset(volumes, 0, regions * sizeof(double));
+    for (size_t j = 0; j < tracks->offsets[tracks->ray_count]; ++j)
+        volumes[tracks->region_indices[j]] += tracks->lengths[j];
+    int scattering = 0;
+    for (size_t r = 0; r < regions; ++r) {
+        if (!isfinite(volumes[r])) goto done;
+        if (volumes[r] <= 0) {
             error = ALEA_ERR_INVALID_STATE;
             goto done;
         }
-        const double volume = tracks->weight * sweep[r].length;
-        report.emission += regions[r].source * volume;
-        has_scattering |= regions[r].scatter > 0.0;
-        flux[r] = 0.0;
+        const double* transfer = problem->materials[r].transfer;
+        if (transfer) {
+            for (size_t i = 0; i < groups*groups; ++i)
+                scattering |= transfer[i] > 0;
+        }
     }
-    if (!isfinite(report.emission)) goto done;
 
-    double outgoing_sum = 0.0;
     for (size_t i = 0; i < max_iterations; ++i) {
-        for (size_t r = 0; r < region_count; ++r) {
-            sweep[r].source = regions[r].source + regions[r].scatter * flux[r];
-            if (!isfinite(sweep[r].source)) goto done;
-            sweep[r].integral = 0.0;
-        }
-
-        outgoing_sum = 0.0;
-        for (size_t ray = 0; ray < tracks->ray_count; ++ray) {
-            /* The characteristic evolves 4pi times angular flux. */
-            double incoming = 0.0;
-            for (uint64_t j = tracks->offsets[ray]; j < tracks->offsets[ray + 1]; ++j) {
-                const size_t r = tracks->region_indices[j];
-                const alea_characteristic_result_t segment =
-                    alea_characteristic_integrate(incoming, sweep[r].source,
-                                                  regions[r].total, tracks->lengths[j]);
-                if (!isfinite(segment.outgoing) || !isfinite(segment.integral))
-                    goto done;
-                incoming = segment.outgoing;
-                sweep[r].integral += segment.integral;
-            }
-            outgoing_sum += incoming;
-        }
-        if (!isfinite(outgoing_sum)) goto done;
-
-        double max_change = 0.0;
-        double max_flux = 0.0;
-        for (size_t r = 0; r < region_count; ++r) {
-            /* Equal ray weights cancel in the track-length average. */
-            const double next = sweep[r].integral / sweep[r].length;
+        build_source(problem, moments, field, source);
+        memset(integrals, 0, entries * sizeof(double));
+        double outgoing = sweep(tracks, problem, moments, source, integrals);
+        if (!isfinite(outgoing)) goto done;
+        if (!problem->adjoint) report.leakage = tracks->weight * outgoing;
+        double change = 0, scale = 0;
+        for (size_t j = 0; j < entries; ++j) {
+            double next = integrals[j] / volumes[j / (groups*moments)];
             if (!isfinite(next)) goto done;
-            max_change = fmax(max_change, fabs(next - flux[r]));
-            max_flux = fmax(max_flux, next);
-            flux[r] = next;
+            change = fmax(change, fabs(next - field[j]));
+            scale = fmax(scale, fabs(next));
+            field[j] = next;
         }
         report.iterations = i + 1;
-        report.residual = max_flux > 0.0 ? max_change / max_flux : 0.0;
+        report.residual = scale > 0 ? change / scale : 0;
         if (!isfinite(report.residual)) goto done;
-        if (!has_scattering || report.residual <= tolerance) {
+        if (!scattering || report.residual <= tolerance) {
             report.converged = 1;
             break;
         }
     }
 
-    /* Leakage belongs to the last sweep, which used the previous iterate
-     * for scattering. Its balance with the returned flux closes at convergence. */
-    for (size_t r = 0; r < region_count; ++r) {
-        const double volume = tracks->weight * sweep[r].length;
-        const double absorption = regions[r].total - regions[r].scatter;
-        report.absorption += (absorption * flux[r]) * volume;
+    for (size_t r = 0; r < regions; ++r) {
+        volumes[r] *= tracks->weight;
+        if (!isfinite(volumes[r]) || volumes[r] <= 0) goto done;
+        const alea_mg_material_t* material = &problem->materials[r];
+        for (size_t g = 0; g < groups; ++g) {
+            size_t index = r*groups + g;
+            flux[index] = field[index*moments];
+            if (problem->adjoint) continue;
+            report.emission += problem->source[index] * volumes[r];
+            if (!material->total) continue;
+            double scatter = 0;
+            for (size_t h = 0; h < groups; ++h)
+                scatter += material->transfer[g*groups + h];
+            double absorption = fmax(0, material->total[g] - scatter);
+            report.absorption += absorption * flux[index] * volumes[r];
+        }
     }
-    report.leakage = tracks->weight * outgoing_sum;
-    if (!isfinite(report.absorption) || !isfinite(report.leakage)) goto done;
-
+    if (!isfinite(report.emission) || !isfinite(report.absorption) ||
+        !isfinite(report.leakage)) goto done;
     *result = report;
     error = ALEA_OK;
-
 done:
-    free(sweep);
+    free(field);
     return error;
 }
