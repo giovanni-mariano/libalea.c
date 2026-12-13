@@ -11,9 +11,12 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-#define ELECTRON_REST_MEV 0.51099895069
 #define INV_PLANCK_C_PER_ANGSTROM_MEV 80.65543896
 #define PHOTON_MAX_ATTEMPTS 100000
+
+enum photoatomic_channel {
+    COHERENT, INCOHERENT, PHOTOELECTRIC, PAIR, PHOTOATOMIC_CHANNELS
+};
 
 static alea_error_t uniform(alea_nuc_random_fn random, void* context,
                             double* value) {
@@ -125,7 +128,7 @@ static alea_error_t sample_incoherent(const alea_nuc_photon_data_t* photon,
     if (!factor_valid(photon->incoherent_momentum,
                       photon->incoherent_ff, n, 0))
         return ALEA_ERR_INVALID_STATE;
-    double alpha = energy / ELECTRON_REST_MEV;
+    double alpha = energy / ALEA_NUC_ELECTRON_REST_MEV;
     double xmax = energy * INV_PLANCK_C_PER_ANGSTROM_MEV;
     double smax = interpolate(photon->incoherent_momentum,
                               photon->incoherent_ff, n, xmax);
@@ -162,7 +165,7 @@ static alea_error_t sample_incoherent(const alea_nuc_photon_data_t* photon,
 
     /* Namito impulse-approximation sampling as used with the ACE SWD block.
      * Momentum is tabulated in atomic units, hence the fine-structure factor. */
-    const double inv_rest = 1.0 / ELECTRON_REST_MEV;
+    const double inv_rest = 1.0 / ALEA_NUC_ELECTRON_REST_MEV;
     const double inv_alpha = 137.03605;
     for (int attempt = 0; attempt < PHOTON_MAX_ATTEMPTS; attempt++) {
         double u;
@@ -279,8 +282,8 @@ static alea_error_t sample_relaxation_from_shell(
     size_t count = 0;
     double energy_sum = 0.0;
     while (n_vacancies > 0) {
-        const alea_nuc_atomic_subshell_t* shell =
-            &photon->subshells[vacancies[--n_vacancies]];
+        int current = vacancies[--n_vacancies];
+        const alea_nuc_atomic_subshell_t* shell = &photon->subshells[current];
         if (shell->n_transitions == 0) continue;
         if (shell->n_transitions < 0 || !shell->transitions)
             return ALEA_ERR_INVALID_STATE;
@@ -297,7 +300,11 @@ static alea_error_t sample_relaxation_from_shell(
         int primary = shell_index(photon, transition->primary_designator);
         int secondary = transition->secondary_designator == 0 ? -1 :
             shell_index(photon, transition->secondary_designator);
-        if (primary < 0 || n_vacancies >= 128) return ALEA_ERR_INVALID_STATE;
+        /* As in the ACE decoder, a vacancy must move to an outer shell.
+         * Also enforce this on caller-constructed tables to prevent cycles. */
+        if (primary <= current || n_vacancies >= 128 ||
+            (transition->secondary_designator && secondary <= current))
+            return ALEA_ERR_INVALID_STATE;
         vacancies[n_vacancies++] = primary;
         if (secondary >= 0) {
             if (n_vacancies >= 129) return ALEA_ERR_INVALID_STATE;
@@ -373,55 +380,20 @@ static alea_error_t sample_compton_relaxation(
         emitted, emitted_energy);
 }
 
-static alea_error_t sample_photon_collision(
-    const alea_nuc_nuclide_t* element,
+static alea_error_t sample_photoatomic_channel(
+    const alea_nuc_nuclide_t* element, enum photoatomic_channel channel,
     const alea_nuc_particle_state_t* incident,
     alea_nuc_random_fn random, void* random_context,
     alea_nuc_secondary_buffer_t* secondaries,
     alea_nuc_collision_result_t* result) {
-    if (!element || !incident || !random || !result) return ALEA_ERR_NULL_ARG;
-    if (!element->photon || element->particle != ALEA_NUC_PARTICLE_PHOTON ||
-        !particle_valid(incident)) return ALEA_ERR_INVALID_ARG;
-    double xs[] = {
-        alea_nuc_photon_xs_coherent(element, incident->energy),
-        alea_nuc_photon_xs_incoherent(element, incident->energy),
-        alea_nuc_photon_xs_photoelectric(element, incident->energy),
-        alea_nuc_photon_xs_pair(element, incident->energy)
-    };
-    double total = 0.0;
-    for (int i = 0; i < 4; i++) {
-        if (!isfinite(xs[i]) || xs[i] < 0.0) return ALEA_ERR_INVALID_STATE;
-        total += xs[i];
-    }
-    if (!(total > 0.0) || !isfinite(total)) return ALEA_ERR_INVALID_STATE;
-    if (xs[3] > 0.0 && incident->energy < 2.0 * ELECTRON_REST_MEV)
-        return ALEA_ERR_INVALID_STATE;
-    if (secondaries) {
-        if (secondaries->count > secondaries->capacity ||
-            (secondaries->capacity > 0 && !secondaries->particles))
-            return ALEA_ERR_INVALID_STATE;
-        size_t required = alea_nuc_photon_secondary_capacity(
-            element, incident->energy);
-        if (secondaries->capacity - secondaries->count < required)
-            return ALEA_ERR_OUT_OF_MEMORY;
-    }
-    double select;
-    alea_error_t err = uniform(random, random_context, &select);
-    if (err != ALEA_OK) return err;
-    double threshold = select * total, sum = 0.0;
-    int channel = 3;
-    for (int i = 0; i < 4; i++) {
-        sum += xs[i];
-        if (threshold < sum) { channel = i; break; }
-    }
-
     static const int mts[] = {502, 504, 522, 517};
+    alea_error_t err;
     alea_nuc_collision_result_t candidate;
     memset(&candidate, 0, sizeof(candidate));
     candidate.component_index = -1;
     candidate.mt = mts[channel];
     candidate.deposition_available = true;
-    if (channel == 2 && secondaries && element->photon->n_subshells > 0) {
+    if (channel == PHOTOELECTRIC && secondaries && element->photon->n_subshells > 0) {
         size_t emitted;
         double emitted_energy;
         err = sample_photoelectric_relaxation(
@@ -436,21 +408,21 @@ static alea_error_t sample_photon_collision(
         *result = candidate;
         return ALEA_OK;
     }
-    if (channel == 2 || (channel == 3 && !secondaries)) {
+    if (channel == PHOTOELECTRIC || (channel == PAIR && !secondaries)) {
         candidate.outcome = ALEA_NUC_OUTCOME_ABSORBED;
         candidate.local_energy_deposition = incident->energy;
         *result = candidate;
         return ALEA_OK;
     }
 
-    if (channel == 3) {
+    if (channel == PAIR) {
         double polar, azimuth;
         if ((err = uniform(random, random_context, &polar)) != ALEA_OK ||
             (err = uniform(random, random_context, &azimuth)) != ALEA_OK)
             return err;
         alea_nuc_particle_state_t photons[2] = {*incident, *incident};
-        photons[0].energy = ELECTRON_REST_MEV;
-        photons[1].energy = ELECTRON_REST_MEV;
+        photons[0].energy = ALEA_NUC_ELECTRON_REST_MEV;
+        photons[1].energy = ALEA_NUC_ELECTRON_REST_MEV;
         alea_nuc_rotate_direction_internal(
             incident->direction, 2.0 * polar - 1.0, 2.0 * M_PI * azimuth,
             photons[0].direction);
@@ -463,14 +435,14 @@ static alea_error_t sample_photon_collision(
         candidate.outcome = ALEA_NUC_OUTCOME_REPLACED;
         candidate.n_emitted = 2;
         candidate.local_energy_deposition =
-            fmax(0.0, incident->energy - 2.0 * ELECTRON_REST_MEV);
+            fmax(0.0, incident->energy - 2.0 * ALEA_NUC_ELECTRON_REST_MEV);
         *result = candidate;
         return ALEA_OK;
     }
 
     double mu, energy_out = incident->energy;
     int compton_vacancy = -1;
-    if (channel == 0)
+    if (channel == COHERENT)
         err = sample_coherent(element->photon, incident->energy, random,
                               random_context, &mu);
     else
@@ -489,7 +461,7 @@ static alea_error_t sample_photon_collision(
         incident->direction, mu, 2.0 * M_PI * azimuth,
         candidate.outgoing.direction);
     double emitted_energy = 0.0;
-    if (channel == 1 && secondaries && element->photon->n_subshells > 0) {
+    if (channel == INCOHERENT && secondaries && element->photon->n_subshells > 0) {
         size_t emitted = 0;
         err = sample_compton_relaxation(
             element->photon, compton_vacancy, incident, random,
@@ -503,6 +475,51 @@ static alea_error_t sample_photon_collision(
         fmax(0.0, incident->energy - energy_out - emitted_energy);
     *result = candidate;
     return ALEA_OK;
+}
+
+static alea_error_t sample_photon_collision(
+    const alea_nuc_nuclide_t* element,
+    const alea_nuc_particle_state_t* incident,
+    alea_nuc_random_fn random, void* random_context,
+    alea_nuc_secondary_buffer_t* secondaries,
+    alea_nuc_collision_result_t* result) {
+    if (!element || !incident || !random || !result) return ALEA_ERR_NULL_ARG;
+    if (!element->photon || element->particle != ALEA_NUC_PARTICLE_PHOTON ||
+        !particle_valid(incident)) return ALEA_ERR_INVALID_ARG;
+    double xs[] = {
+        alea_nuc_photon_xs_coherent(element, incident->energy),
+        alea_nuc_photon_xs_incoherent(element, incident->energy),
+        alea_nuc_photon_xs_photoelectric(element, incident->energy),
+        alea_nuc_photon_xs_pair(element, incident->energy)
+    };
+    double total = 0.0;
+    for (int i = 0; i < PHOTOATOMIC_CHANNELS; i++) {
+        if (!isfinite(xs[i]) || xs[i] < 0.0) return ALEA_ERR_INVALID_STATE;
+        total += xs[i];
+    }
+    if (!(total > 0.0) || !isfinite(total)) return ALEA_ERR_INVALID_STATE;
+    if (xs[PAIR] > 0.0 && incident->energy < 2.0 * ALEA_NUC_ELECTRON_REST_MEV)
+        return ALEA_ERR_INVALID_STATE;
+    if (secondaries) {
+        if (secondaries->count > secondaries->capacity ||
+            (secondaries->capacity > 0 && !secondaries->particles))
+            return ALEA_ERR_INVALID_STATE;
+        size_t required = alea_nuc_photon_secondary_capacity(
+            element, incident->energy);
+        if (secondaries->capacity - secondaries->count < required)
+            return ALEA_ERR_OUT_OF_MEMORY;
+    }
+    double select;
+    alea_error_t err = uniform(random, random_context, &select);
+    if (err != ALEA_OK) return err;
+    double threshold = select * total, sum = 0.0;
+    enum photoatomic_channel channel = PAIR;
+    for (int i = 0; i < PHOTOATOMIC_CHANNELS; ++i) {
+        sum += xs[i];
+        if (threshold < sum) { channel = i; break; }
+    }
+    return sample_photoatomic_channel(element, channel, incident, random,
+                                      random_context, secondaries, result);
 }
 
 alea_error_t alea_nuc_sample_photon_collision(
@@ -523,4 +540,116 @@ alea_error_t alea_nuc_sample_photon_collision_with_secondaries(
     if (!secondaries) return ALEA_ERR_NULL_ARG;
     return sample_photon_collision(element, incident, random, random_context,
                                    secondaries, result);
+}
+
+static size_t outgoing_group(const alea_nuc_multigroup_t* grid, double energy) {
+    size_t groups = grid->n_groups;
+    if (energy > grid->bounds[0]) return groups;
+
+    size_t lo = 0, hi = groups;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (grid->bounds[mid + 1] > energy) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+static alea_error_t score_photon(const alea_nuc_multigroup_t* grid,
+    size_t order, double energy, double mu, double* moments) {
+    if (!isfinite(energy) || energy < 0.0 || !isfinite(mu) || fabs(mu) > 1.0)
+        return ALEA_ERR_INVALID_STATE;
+    size_t group = outgoing_group(grid, energy);
+    size_t groups = grid->n_groups;
+    if (group == groups) return ALEA_OK;
+
+    double previous = 0.0, current = 1.0;
+    for (size_t l = 0; l <= order; ++l) {
+        moments[l * groups + group] += current;
+        double next = ((2*l + 1)*mu*current - l*previous)/(l + 1);
+        previous = current;
+        current = next;
+    }
+    return ALEA_OK;
+}
+
+static alea_error_t sample_photoatomic_moments(const alea_nuc_nuclide_t* element,
+    enum photoatomic_channel channel, double energy, const alea_nuc_multigroup_t* grid,
+    size_t order, size_t samples, uint64_t seed, uint64_t event,
+    alea_nuc_secondary_buffer_t* buffer, double* moments, double* additional) {
+    alea_nuc_rng_t rng;
+    alea_error_t err = alea_nuc_rng_init(&rng, seed, (uint32_t)(event >> 32),
+        (uint32_t)channel, (uint32_t)event, ALEA_NUC_RNG_COLLISION);
+    if (err != ALEA_OK) return err;
+    const alea_nuc_particle_state_t incident = {
+        .type = ALEA_NUC_PARTICLE_PHOTON, .energy = energy,
+        .direction = {0.0, 0.0, 1.0}, .weight = 1.0
+    };
+    *additional = 0.0;
+    size_t groups = grid->n_groups;
+    for (size_t s = 0; s < samples; ++s) {
+        alea_nuc_collision_result_t result;
+        err = sample_photoatomic_channel(element, channel, &incident,
+            alea_nuc_rng_uniform, &rng, buffer, &result);
+        size_t emitted = buffer->count;
+        buffer->count = 0;
+        if (err != ALEA_OK) return err;
+
+        bool scattered = result.outcome == ALEA_NUC_OUTCOME_SCATTERED;
+        if (scattered) {
+            err = score_photon(grid, order, result.outgoing.energy,
+                               result.mu_lab, moments);
+            if (err != ALEA_OK) return err;
+        }
+        if (emitted > 0) *additional += scattered ? emitted : emitted - 1;
+        for (size_t i = 0; i < emitted; ++i) {
+            /* The CE cascade emits isotropically. Its angular average is P0. */
+            size_t group = outgoing_group(grid, buffer->particles[i].energy);
+            if (group < groups) moments[group] += 1.0;
+        }
+    }
+    return ALEA_OK;
+}
+
+alea_error_t alea_nuc_mg_photoatomic_project(
+    const alea_nuc_nuclide_t* element, double energy, const double xs[4],
+    const alea_nuc_multigroup_t* grid, size_t order, size_t samples,
+    uint64_t seed, uint64_t event, double weight, double* scratch, double* row,
+    double* excess, alea_nuc_secondary_buffer_t* buffer) {
+    if (!samples) return ALEA_ERR_INVALID_ARG;
+    if (weight == 0.0) return ALEA_OK;
+    if (xs[PAIR] > 0.0 && energy < 2.0 * ALEA_NUC_ELECTRON_REST_MEV)
+        return ALEA_ERR_INVALID_STATE;
+
+    size_t groups = grid->n_groups;
+    size_t entries = (order + 1) * groups;
+    /* The material collapse stages its outputs. Accumulate unscaled moments
+     * in scratch so even large sample counts retain accurate photon yields. */
+    for (int i = 0; i < PHOTOATOMIC_CHANNELS; ++i) {
+        if (xs[i] == 0.0 || (i == PHOTOELECTRIC && !element->photon->n_subshells))
+            continue;
+        double factor = weight * xs[i];
+        if (!isfinite(factor)) return ALEA_ERR_OVERFLOW;
+        if (i == PAIR) {
+            size_t group = outgoing_group(grid, ALEA_NUC_ELECTRON_REST_MEV);
+            if (group < groups) {
+                row[group] += 2.0 * factor;
+                if (!isfinite(row[group])) return ALEA_ERR_OVERFLOW;
+            }
+            *excess += factor;
+            continue;
+        }
+
+        double additional;
+        memset(scratch, 0, entries * sizeof(*scratch));
+        alea_error_t err = sample_photoatomic_moments(element, i, energy, grid,
+            order, samples, seed, event, buffer, scratch, &additional);
+        if (err != ALEA_OK) return err;
+        for (size_t j = 0; j < entries; ++j) {
+            row[j] += factor * (scratch[j] / (double)samples);
+            if (!isfinite(row[j])) return ALEA_ERR_OVERFLOW;
+        }
+        *excess += factor * (additional / (double)samples);
+    }
+    return isfinite(*excess) ? ALEA_OK : ALEA_ERR_OVERFLOW;
 }

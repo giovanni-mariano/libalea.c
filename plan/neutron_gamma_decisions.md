@@ -398,3 +398,41 @@ particle accounting. A photon-only detector then checks the forward rate
 against the neutron Green function. The photon groups have synthetic
 absorption and zero scattering. Evaluated photon transport and independent
 diagnostic benchmarks remain open.
+
+## D021 Generate photoatomic transport for diagnostic photons
+
+2026-12-13 · Implemented in phase 5 · Completes the photon block of [D020](#d020-generate-the-prompt-neutron-to-photon-block)
+
+[alea_nuc_mg_photon_material](../include/alea_nucdata.h) accepts elemental
+photoatomic tables and atom densities. Use the same descending photon group
+edges as the prompt production block. Use a flat photon weighting spectrum
+by default. Supply a representative incident spectrum for each material
+when available. Integrate the four partial cross sections on the ACE grid,
+splitting at absorption edges, subshell thresholds and the pair threshold.
+
+Stratify by reaction at each incident quadrature node. Sample Rayleigh and
+Compton scattering with the continuous-energy form factors and available
+Compton profiles. Include detailed subshell relaxation after photoelectric
+absorption and Compton scattering. Score the isotropic relaxation photons
+in P0. If only averaged fluorescence metadata is present, follow the
+continuous-energy sampler and omit the relaxation source. Pair production
+adds two isotropic 0.51099895069 MeV photons from annihilation at rest.
+
+Count attenuation once and score extra photons per event before applying
+the cutoff. Include a surviving Compton photon in the event multiplicity.
+Reuse the generated forward transfer moments for the adjoint. Record the
+photoatomic evaluation, spectrum, groups, order, subdivisions, seed and
+samples per active channel per incident node.
+
+The [synthetic tests](../tests/integration/test_photon_material.c) compare
+angular moments with Thomson and Klein–Nishina integrals for free electrons
+and exercise repeated absorption edges, relaxation cascades and cutoff losses.
+The [NJOY test 59 comparison](../tests/nucdata/test_photoatomic_relaxation.c)
+checks group transfer through P2 against analog photon collisions at
+2–2.01 MeV. The [coupled nickel test](../tests/nucdata/test_elastic_moments.c)
+uses NJOY test 08 neutron data and EPRDATA14 elemental nickel data. It
+compares a photon-only detector rate with the adjoint Green function and
+checks the neutron and photon absorption sensitivities by centered differences.
+Run the fixtures with the corresponding data targets in tests/nucdata.
+These checks exercise a small sphere with coarse groups. Independent
+processing, convergence studies and tokamak channel benchmarks remain open.

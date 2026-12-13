@@ -161,6 +161,12 @@ int alea_nuc_validate_angular_internal(
 alea_error_t alea_nuc_elastic_project(const alea_nuc_angular_point_t* point,
     double awr, double energy, const double* bounds, size_t groups,
     size_t order, double weight, double* row);
+#define ALEA_NUC_ELECTRON_REST_MEV 0.51099895069
+alea_error_t alea_nuc_mg_photoatomic_project(
+    const alea_nuc_nuclide_t* element, double energy, const double xs[4],
+    const alea_nuc_multigroup_t* grid, size_t order, size_t samples,
+    uint64_t seed, uint64_t event, double weight, double* scratch, double* row,
+    double* excess, alea_nuc_secondary_buffer_t* buffer);
 alea_error_t alea_nuc_mg_photon_probabilities(
     const alea_nuc_prepared_photon_production_t* channel, double energy,
     const alea_nuc_multigroup_t* photons, double* probabilities);

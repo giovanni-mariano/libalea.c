@@ -166,7 +166,9 @@ typedef struct {
     size_t count, capacity, samples;
     uint64_t seed, event;
     double* moments;
-} nonelastic_t;
+    bool photoatomic;
+    alea_nuc_secondary_buffer_t buffer;
+} collapse_state_t;
 
 static alea_error_t reaction_activity(const alea_nuc_nuclide_t* nuc,
     const alea_nuc_reaction_t* r, bool* active) {
@@ -194,7 +196,7 @@ static alea_error_t validate_neutron_laws(const alea_nuc_reaction_t* r) {
 }
 
 static alea_error_t prepare_inelastic(const alea_nuc_nuclide_t* nuc,
-                                      nonelastic_t* state) {
+                                      collapse_state_t* state) {
     if (nuc->n_reactions < 0 || (nuc->n_reactions && !nuc->reactions))
         return ALEA_ERR_INVALID_ARG;
     state->count = 0;
@@ -235,7 +237,7 @@ static bool mt_emits_neutrons(int mt) {
 }
 
 static alea_error_t prepare_production(const alea_nuc_nuclide_t* nuc,
-                                       nonelastic_t* state) {
+                                       collapse_state_t* state) {
     if (nuc->n_reactions < 0 || (nuc->n_reactions && !nuc->reactions))
         return ALEA_ERR_INVALID_ARG;
     size_t count = (size_t)nuc->n_reactions;
@@ -288,7 +290,7 @@ static alea_error_t prepare_production(const alea_nuc_nuclide_t* nuc,
     return ALEA_OK;
 }
 
-static alea_error_t nonelastic_at_energy(nonelastic_t* state,
+static alea_error_t nonelastic_at_energy(collapse_state_t* state,
     const alea_nuc_nuclide_t* nuc, const alea_nuc_multigroup_t* grid,
     size_t order, int index, double fraction, double energy, double w,
     double* row, double* excess) {
@@ -375,12 +377,140 @@ static alea_error_t incident_node(const alea_nuc_multigroup_t* grid,
     return ALEA_OK;
 }
 
+static alea_error_t accumulate_row(size_t groups, size_t g, size_t order,
+    double density, double fluence, double attenuation, double excess_integral,
+    const double* row, double* total, double* transfer, double* excess) {
+    if (!isfinite(fluence) || !isfinite(attenuation)) return ALEA_ERR_OVERFLOW;
+    if (!(fluence > 0)) return ALEA_ERR_INVALID_ARG;
+    total[g] += density * (attenuation / fluence);
+    if (!isfinite(total[g])) return ALEA_ERR_OVERFLOW;
+    if (excess) {
+        excess[g] += density * (excess_integral / fluence);
+        if (!isfinite(excess[g])) return ALEA_ERR_OVERFLOW;
+    }
+    for (size_t l = 0; l <= order; ++l) {
+        for (size_t h = 0; h < groups; ++h) {
+            size_t index = (l*groups + g)*groups + h;
+            transfer[index] += density * (row[l*groups + h] / fluence);
+            if (!isfinite(transfer[index])) return ALEA_ERR_OVERFLOW;
+        }
+    }
+    return ALEA_OK;
+}
+
+static alea_error_t prepare_photoatomic(const alea_nuc_nuclide_t* element,
+    const alea_nuc_multigroup_t* grid, collapse_state_t* state) {
+    if (!element || element->particle != ALEA_NUC_PARTICLE_PHOTON ||
+        grid->bounds[grid->n_groups] <= 0) return ALEA_ERR_INVALID_ARG;
+    alea_nuc_capability_report_t report;
+    alea_error_t error = alea_nuc_capabilities(element, &report);
+    if (error != ALEA_OK) return error;
+    const alea_nuc_photon_data_t* ph = element->photon;
+    if (ph->n_subshells < 0 || ph->n_subshells > 128 ||
+        (ph->n_subshells && !ph->subshells) || ph->n_compton_profiles < 0 ||
+        ph->n_compton_shells < 0 || (ph->n_compton_profiles &&
+        (!ph->compton_profiles || !ph->compton_shells || !ph->n_compton_shells)))
+        return ALEA_ERR_INVALID_ARG;
+    const double* logs[] = {ph->ln_sigma_coherent, ph->ln_sigma_incoherent,
+                            ph->ln_sigma_photoelectric, ph->ln_sigma_pair};
+    for (int i = 0; i < ph->n_energies; ++i) {
+        if (!isfinite(ph->ln_energy[i]) || (i && ph->ln_energy[i] < ph->ln_energy[i-1]))
+            return ALEA_ERR_INVALID_ARG;
+        for (int j = 0; j < 4; ++j)
+            if (!isfinite(logs[j][i]) && logs[j][i] != -INFINITY)
+                return ALEA_ERR_INVALID_ARG;
+    }
+    if (grid->bounds[0] > ph->energy[ph->n_energies-1] ||
+        grid->bounds[grid->n_groups] < ph->energy[0]) return ALEA_ERR_INVALID_ARG;
+
+    /* The decoder computes a bound for the complete vacancy cascade. Pair
+     * annihilation is integrated analytically and needs no particle slots. */
+    size_t capacity = 0;
+    for (int i = 0; i < ph->n_subshells; ++i) {
+        const alea_nuc_atomic_subshell_t* shell = &ph->subshells[i];
+        if (!isfinite(shell->binding_energy) || shell->binding_energy < 0 ||
+            shell->n_transitions < 0 || (shell->n_transitions && !shell->transitions))
+            return ALEA_ERR_INVALID_ARG;
+        if (shell->max_relaxation_photons > capacity)
+            capacity = shell->max_relaxation_photons;
+    }
+    if (capacity > state->buffer.capacity) {
+        if (capacity > SIZE_MAX/sizeof(*state->buffer.particles)) return ALEA_ERR_OVERFLOW;
+        alea_nuc_particle_state_t* particles = alea_nuc_realloc(
+            state->buffer.particles, capacity*sizeof(*particles));
+        if (!particles) return ALEA_ERR_OUT_OF_MEMORY;
+        state->buffer.particles = particles;
+        state->buffer.capacity = capacity;
+    }
+    return ALEA_OK;
+}
+
+static double flat_photon_weight(double energy, void* context) {
+    (void)energy;
+    (void)context;
+    return 1.0;
+}
+
+static alea_error_t collapse_photoatomic_row(const alea_nuc_nuclide_t* element,
+    const alea_nuc_multigroup_t* grid, size_t g, size_t order, size_t subdivisions,
+    double density, double* row, double* total, double* transfer,
+    collapse_state_t* state, double* excess) {
+    const alea_nuc_photon_data_t* ph = element->photon;
+    double lower = grid->bounds[g+1], upper = grid->bounds[g];
+    double fluence = 0, attenuation = 0, extra = 0;
+    memset(row, 0, (order+1)*grid->n_groups*sizeof(double));
+    int i = alea_nuc_energy_lookup_trusted(ph->energy, ph->n_energies, lower, NULL);
+    while (lower < upper) {
+        /* Repeated ACE energies delimit the two sides of an absorption edge. */
+        while (i < ph->n_energies && ph->energy[i] <= lower) ++i;
+        if (i == ph->n_energies) return ALEA_ERR_INVALID_ARG;
+        double end = fmin(upper, ph->energy[i]);
+        double threshold = 2*ALEA_NUC_ELECTRON_REST_MEV;
+        if (lower < threshold) end = fmin(end, threshold);
+        for (int j = 0; j < ph->n_subshells; ++j) {
+            double binding = ph->subshells[j].binding_energy;
+            if (binding > lower) end = fmin(end, binding);
+        }
+        double half = (end-lower)/(2.0*subdivisions);
+        if (!(half > 0)) return ALEA_ERR_INVALID_ARG;
+        for (size_t panel = 0; panel < subdivisions; ++panel) {
+            double mid = lower + (2.0*panel+1)*half;
+            for (size_t k = 0; k < 8; ++k) {
+                double energy, w;
+                alea_error_t error = incident_node(grid, mid, half, k, &energy, &w);
+                if (error != ALEA_OK) return error;
+                if (w == 0) continue;
+                fluence += w;
+                const double xs[] = {
+                    alea_nuc_photon_xs_coherent(element, energy),
+                    alea_nuc_photon_xs_incoherent(element, energy),
+                    alea_nuc_photon_xs_photoelectric(element, energy),
+                    alea_nuc_photon_xs_pair(element, energy)
+                };
+                double sum = xs[0]+xs[1]+xs[2]+xs[3];
+                if (!isfinite(sum)) return ALEA_ERR_OVERFLOW;
+                if (!sum) continue;
+                if (xs[3] > 0 && energy < threshold) return ALEA_ERR_INVALID_STATE;
+                attenuation += w*sum;
+                state->buffer.count = 0;
+                error = alea_nuc_mg_photoatomic_project(element, energy, xs, grid,
+                    order, state->samples, state->seed, state->event++, w,
+                    state->moments, row, &extra, &state->buffer);
+                if (error != ALEA_OK) return error;
+            }
+        }
+        lower = end;
+    }
+    return accumulate_row(grid->n_groups, g, order, density, fluence, attenuation,
+                          extra, row, total, transfer, excess);
+}
+
 /* Subdivide at every cross-section and angular-law knot. Track the next
  * moving low-energy edge of elastic scattering as it crosses group bounds. */
 static alea_error_t collapse_scattering_row(const alea_nuc_nuclide_t* nuc,
     const alea_nuc_multigroup_t* grid, size_t g, size_t order, size_t subdivisions,
     double density, double* row, double* total, double* transfer,
-    nonelastic_t* state, double* excess) {
+    collapse_state_t* state, double* excess) {
     const size_t groups = grid->n_groups;
     const double upper = grid->bounds[g];
     double lower = grid->bounds[g+1];
@@ -463,22 +593,8 @@ static alea_error_t collapse_scattering_row(const alea_nuc_nuclide_t* nuc,
         lower = end;
         if (lower == nuc->energy[i+1]) ++i;
     }
-    if (!isfinite(fluence) || !isfinite(attenuation)) return ALEA_ERR_OVERFLOW;
-    if (!(fluence > 0)) return ALEA_ERR_INVALID_ARG;
-    total[g] += density * (attenuation / fluence);
-    if (!isfinite(total[g])) return ALEA_ERR_OVERFLOW;
-    if (excess) {
-        excess[g] += density * (excess_integral / fluence);
-        if (!isfinite(excess[g])) return ALEA_ERR_OVERFLOW;
-    }
-    for (size_t l = 0; l <= order; ++l) {
-        for (size_t h = 0; h < groups; ++h) {
-            size_t index = (l*groups + g)*groups + h;
-            transfer[index] += density * (row[l*groups + h] / fluence);
-            if (!isfinite(transfer[index])) return ALEA_ERR_OVERFLOW;
-        }
-    }
-    return ALEA_OK;
+    return accumulate_row(groups, g, order, density, fluence, attenuation,
+                          excess_integral, row, total, transfer, excess);
 }
 
 static alea_error_t validate_elastic_table(const alea_nuc_nuclide_t* nuc,
@@ -511,7 +627,7 @@ static bool valid_bounds(const alea_nuc_multigroup_t* grid) {
 static alea_error_t collapse_material(const alea_nuc_multigroup_t* grid,
     const alea_nuc_nuclide_t* const* nuclides, const double* number_densities,
     size_t count, size_t order, size_t subdivisions, double* total, double* transfer,
-    nonelastic_t* state, double* excess) {
+    collapse_state_t* state, double* excess) {
     if (!grid || !grid->bounds || !nuclides || !number_densities || !total || !transfer)
         return ALEA_ERR_NULL_ARG;
     if (grid->n_groups <= 0 || !count || order > 32 || !subdivisions)
@@ -536,16 +652,19 @@ static alea_error_t collapse_material(const alea_nuc_multigroup_t* grid,
             error = ALEA_ERR_INVALID_ARG;
             goto done;
         }
-        error = validate_elastic_table(nuclides[i], grid);
+        bool photon = state && state->photoatomic;
+        error = photon ? prepare_photoatomic(nuclides[i], grid, state)
+                       : validate_elastic_table(nuclides[i], grid);
         if (error != ALEA_OK) goto done;
         if (number_densities[i] == 0) continue;
-        if (state) {
+        if (state && !photon) {
             error = excess ? prepare_production(nuclides[i], state)
                            : prepare_inelastic(nuclides[i], state);
             if (error != ALEA_OK) goto done;
         }
         for (size_t g = 0; g < groups; ++g) {
-            error = collapse_scattering_row(nuclides[i], grid, g, order, subdivisions,
+            error = (photon ? collapse_photoatomic_row : collapse_scattering_row)(
+                nuclides[i], grid, g, order, subdivisions,
                 number_densities[i], row, attenuation, matrix, state, production_excess);
             if (error != ALEA_OK) goto done;
         }
@@ -555,7 +674,10 @@ static alea_error_t collapse_material(const alea_nuc_multigroup_t* grid,
     if (excess) memcpy(excess, production_excess, groups*sizeof(double));
     error = ALEA_OK;
 done:
-    if (state) free(state->moments);
+    if (state) {
+        free(state->buffer.particles);
+        free(state->moments);
+    }
     if (excess) free(state->channels);
     free(production_excess);
     free(row);
@@ -578,7 +700,7 @@ alea_error_t alea_nuc_mg_scattering_material(const alea_nuc_multigroup_t* grid,
     if (!samples_per_energy || samples_per_energy > UINT32_MAX)
         return ALEA_ERR_INVALID_ARG;
     const alea_nuc_reaction_t* channels[41];
-    nonelastic_t state = {.channels = channels, .samples = samples_per_energy, .seed = seed};
+    collapse_state_t state = {.channels = channels, .samples = samples_per_energy, .seed = seed};
     return collapse_material(grid, nuclides, number_densities, count, order,
                              subdivisions, total, transfer, &state, NULL);
 }
@@ -590,8 +712,22 @@ alea_error_t alea_nuc_mg_production_material(const alea_nuc_multigroup_t* grid,
     if (!excess) return ALEA_ERR_NULL_ARG;
     if (!samples_per_energy || samples_per_energy > UINT32_MAX)
         return ALEA_ERR_INVALID_ARG;
-    nonelastic_t state = {.samples = samples_per_energy, .seed = seed};
+    collapse_state_t state = {.samples = samples_per_energy, .seed = seed};
     return collapse_material(grid, nuclides, number_densities, count, order,
+                             subdivisions, total, transfer, &state, excess);
+}
+
+alea_error_t alea_nuc_mg_photon_material(const alea_nuc_multigroup_t* grid,
+    const alea_nuc_nuclide_t* const* elements, const double* number_densities,
+    size_t count, size_t order, size_t subdivisions, size_t samples_per_energy,
+    uint64_t seed, double* total, double* transfer, double* excess) {
+    if (!grid || !excess) return ALEA_ERR_NULL_ARG;
+    if (!samples_per_energy || samples_per_energy > UINT32_MAX)
+        return ALEA_ERR_INVALID_ARG;
+    alea_nuc_multigroup_t weighted = *grid;
+    if (!weighted.spectrum) weighted.spectrum = flat_photon_weight;
+    collapse_state_t state = {.photoatomic = true, .samples = samples_per_energy, .seed = seed};
+    return collapse_material(&weighted, elements, number_densities, count, order,
                              subdivisions, total, transfer, &state, excess);
 }
 

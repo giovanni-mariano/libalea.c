@@ -163,7 +163,7 @@ TEST(ni61_level_and_continuum_transfer_conserve_neutrons) {
     alea_nuc_xsdir_free(xsdir);
 }
 
-TEST(ni61_production_balance_and_detector_reciprocity) {
+static void ni61_detector_check(const alea_nuc_nuclide_t* photoatomic) {
     alea_nuc_xsdir_t* xsdir = alea_nuc_xsdir_load("njoy-test08/xsdir");
     if (!xsdir) SKIP("Run make data-njoy-test08 for the pinned Ni-61 ACE table");
     const alea_nuc_nuclide_t* nuc = alea_nuc_xsdir_get_nuclide(xsdir, "28061.00c");
@@ -222,9 +222,9 @@ TEST(ni61_production_balance_and_detector_reciprocity) {
     ASSERT_EQ(direct[0], 0);
     ASSERT_NEAR(result.rate, scattered[0]*volume, 1e-12);
 
-    /* Append three absorption-only photon groups. Include all photons in
+    /* Append three photon groups. Include all photons in
      * the production balance, even photons below the detector cutoff. */
-    double photon_edges[] = {30, 6, 2, 1};
+    double photon_edges[] = {30, 6, 2, 0.2};
     const alea_nuc_multigroup_t photons = {.n_groups = 3, .bounds = photon_edges};
     double gamma[3*2*3], births[2];
     ASSERT_EQ(alea_nuc_mg_prompt_photon_material(grid, &photons, &nuc, &density,
@@ -238,8 +238,18 @@ TEST(ni61_production_balance_and_detector_reciprocity) {
                 coupled[(l*5+g)*5+2+h] = gamma[(l*2+g)*3+h];
         }
     }
-    const double attenuation[] = {total[0], total[1], 0.1, 0.2, 0.3};
-    const double extra[] = {excess[0]+births[0], excess[1]+births[1], 0, 0, 0};
+    double attenuation[] = {total[0], total[1], 0.1, 0.2, 0.3};
+    double extra[] = {excess[0]+births[0], excess[1]+births[1], 0, 0, 0};
+    if (photoatomic) {
+        double photon_transfer[3*3*3];
+        ASSERT_EQ(alea_nuc_mg_photon_material(&photons, &photoatomic, &density,
+            1, 2, 1, 8, 177, attenuation+2, photon_transfer, extra+2), ALEA_OK);
+        ASSERT(extra[2] > 0 && photon_transfer[1] > 0);
+        for (int l = 0; l <= 2; ++l)
+            for (int g = 0; g < 3; ++g)
+                for (int h = 0; h < 3; ++h)
+                    coupled[(l*5+2+g)*5+2+h] = photon_transfer[(l*3+g)*3+h];
+    }
     const alea_mg_material_t both = {attenuation, coupled};
     alea_direct_problem_t gamma_detector = detector;
     gamma_detector.n_groups = 5;
@@ -255,8 +265,41 @@ TEST(ni61_production_balance_and_detector_reciprocity) {
     ASSERT_EQ(uncollided[0], 0);
     ASSERT(result.rate > 0 && product[0] > 0 && product[3] > 0);
     ASSERT_NEAR(result.rate, collided[0]*volume, 1e-12);
+    if (photoatomic) {
+        /* Hold all production matrices and tracks fixed. Check absorption
+         * sensitivities on both sides of the neutron-to-photon coupling. */
+        const double step = 1e-5;
+        const double sensitivity[] = {product[0], product[3]};
+        for (int i = 0; i < 2; ++i) {
+            int g = i == 0 ? 0 : 3;
+            double original = attenuation[g], rates[2];
+            for (int j = 0; j < 2; ++j) {
+                attenuation[g] = original + (j ? step : -step);
+                ASSERT_EQ(alea_detector_response_production(sys, &gamma_detector, 2,
+                    fast_source, &options, uncollided, collided, product, &result,
+                    extra, &multiplication), ALEA_OK);
+                ASSERT(result.forward.converged && result.adjoint.converged);
+                rates[j] = result.rate;
+            }
+            attenuation[g] = original;
+            ASSERT_NEAR(sensitivity[i], (rates[0]-rates[1])/(2*step), 1e-7*sensitivity[i]);
+        }
+    }
     alea_destroy(sys);
     alea_nuc_mg_destroy(grid);
+    alea_nuc_xsdir_free(xsdir);
+}
+
+TEST(ni61_production_balance_and_detector_reciprocity) {
+    ni61_detector_check(NULL);
+}
+
+TEST(ni61_coupled_detector_with_evaluated_photon_transport) {
+    alea_nuc_xsdir_t* xsdir = alea_nuc_xsdir_load("eprdata14/xsdir");
+    if (!xsdir) SKIP("Run make data-eprdata14 for evaluated nickel photon data");
+    const alea_nuc_nuclide_t* element = alea_nuc_xsdir_get_nuclide(xsdir, "28000.14p");
+    ASSERT(element && element->photon && element->photon->n_subshells > 0);
+    ni61_detector_check(element);
     alea_nuc_xsdir_free(xsdir);
 }
 

@@ -749,6 +749,24 @@ alea_error_t alea_nuc_mg_production_material(const alea_nuc_multigroup_t* grid,
     size_t count, size_t order, size_t subdivisions, size_t samples_per_energy,
     uint64_t seed, double* total, double* transfer, double* excess);
 
+/** Collapse photoatomic transport for elemental ACE tables. Same units,
+ * layout, order limit and disjoint output contract as alea_nuc_mg_production_material.
+ * Use strictly positive descending photon bounds in MeV within each table.
+ * Weight by the supplied photon spectrum or a flat spectrum if absent.
+ * Sample Rayleigh and Compton scattering separately at each quadrature node.
+ * Include detailed subshell relaxation when present. Without subshells,
+ * photoelectric events remove photons and no fluorescence is generated.
+ * Pair production gives two 0.51099895069 MeV photons from annihilation
+ * at rest. Each photon has an isotropic angular distribution.
+ * excess[G] counts additional photons beyond the first per collision before
+ * the energy cutoff. Use the production variants of the transport solvers.
+ * Check convergence with subdivisions, samples_per_energy and seed.
+ */
+alea_error_t alea_nuc_mg_photon_material(const alea_nuc_multigroup_t* grid,
+    const alea_nuc_nuclide_t* const* elements, const double* number_densities,
+    size_t count, size_t order, size_t subdivisions, size_t samples_per_energy,
+    uint64_t seed, double* total, double* transfer, double* excess);
+
 /** Prompt neutron-induced photon production in 1/cm for a mixture.
  * Use the same incident grid, weighting, number densities (atoms/barn-cm),
  * quadrature and sampling conventions as alea_nuc_mg_production_material.
