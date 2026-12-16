@@ -506,6 +506,13 @@ interfaces. Estimate standard errors from complete source histories. Score
 total counts within each history to retain covariance between direct and
 collided counts. A single history has undefined standard error (NaN).
 
+2026-12-16 · Check the sphere reference's positive infinity escape marker
+explicitly after scoring a possible exterior disk crossing and before
+applying the collision cap. Under GCC and Memcheck, `isfinite` alone
+can classify a `long double` infinity as finite. The [zero-collision
+regression](../tests/unit/test_mg_sphere.c) verifies that an escaping
+particle still scores the exterior disk when the collision cap is zero.
+
 The [comparison](../tests/integration/test_mg_reference.c) uses a uniform
 source of one neutron per cubic centimetre per second in a 2 cm radius
 sphere. The neutron group only converts or disappears. The photon group

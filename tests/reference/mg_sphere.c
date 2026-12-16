@@ -204,7 +204,9 @@ static alea_error_t mg_sphere_history(const mg_sphere_problem_t* p, mg_sphere_bi
         /* Following escape the ray can still cross a disk in exterior vacuum. */
         if (mg_sphere_hit(p, normal, pos, dir, distance))
             counts[collisions > 0] += weight*p->response[group];
-        if (!isfinite(distance)) return ALEA_OK;
+        /* In binary64 x87 emulation LDBL_MAX can round to infinity, so
+         * check the escape sentinel explicitly. */
+        if (distance == INFINITY || !isfinite(distance)) return ALEA_OK;
         if (collisions == p->max_collisions) return ALEA_ERR_INVALID_STATE;
         ++collisions;
 

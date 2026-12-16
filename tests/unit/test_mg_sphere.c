@@ -191,6 +191,25 @@ TEST(invalid_input) {
     ASSERT_EQ(mg_sphere_run(&p, &flux, &rates), ALEA_ERR_INVALID_ARG);
 }
 
+TEST(collision_free_escape_scores_exterior_disk_at_zero_cap) {
+    /* A diameter uses less depth than the smallest SplitMix64 flight draw.
+     * The seed-zero first direction hits the disk below the sphere. */
+    const double scatter[] = {0x1p-56};
+    const alea_mg_material_t material[] = {{scatter, scatter}};
+    mg_sphere_problem_t p = vacuum_problem;
+    p.materials = material;
+    p.histories = 1;
+    p.max_collisions = 0;
+    p.aperture.center[2] = -2.0;
+    p.aperture.radius = 4.0;
+    p.max_distance = 4.0;
+    mg_estimate_t flux;
+    mg_rates_t rates;
+    ASSERT_EQ(mg_sphere_run(&p, &flux, &rates), ALEA_OK);
+    ASSERT_NEAR(rates.direct.mean, source[0]*(4*pi/3)*response[0], 1e-14);
+    ASSERT(rates.collided.mean == 0.0 && rates.total.mean == rates.direct.mean);
+}
+
 TEST(collision_cap_and_empty_source) {
     const double total[] = {1e6}, transfer[] = {0.0};
     const alea_mg_material_t absorber[] = {{total, transfer}};
