@@ -1015,7 +1015,21 @@ $(ALEA_CLI): dirs $(LUA_OBJS) $(LUA_BIND_OBJS) $(LUA_MAIN_OBJ) $(LIB_CORE) $(LIB
 # ============================================================================
 # Tests
 # ============================================================================
-TEST_LINK = $(MODULE_LINK)
+TEST_REFERENCE_SRC = tests\reference
+TEST_REFERENCE_LIB = $(BUILD)\test_reference.lib
+TEST_REFERENCE_OBJS = $(BUILD)\test_reference_tokamak_camera.obj $(BUILD)\test_reference_mg_sphere.obj
+TEST_LINK = $(TEST_REFERENCE_LIB) $(LIB_CORE) $(MODULE_LINK)
+
+$(BUILD)\test_reference_tokamak_camera.obj: $(TEST_REFERENCE_SRC)\tokamak_camera.c $(TEST_REFERENCE_SRC)\tokamak_camera.h dirs
+	$(CC) $(TEST_CFLAGS) $(TEST_INCLUDES) /c /Fo$@ $(TEST_REFERENCE_SRC)\tokamak_camera.c
+
+$(BUILD)\test_reference_mg_sphere.obj: $(TEST_REFERENCE_SRC)\mg_sphere.c $(TEST_REFERENCE_SRC)\mg_sphere.h \
+		include\alea_diagnostics.h include\alea_random_ray.h include\alea_multigroup.h \
+		include\alea.h include\alea_types.h include\alea_log.h include\alea_nucdata.h include\alea_nucdata_types.h dirs
+	$(CC) $(TEST_CFLAGS) $(TEST_INCLUDES) /c /Fo$@ $(TEST_REFERENCE_SRC)\mg_sphere.c
+
+$(TEST_REFERENCE_LIB): $(TEST_REFERENCE_OBJS)
+	$(AR) /nologo /OUT:$@ $(TEST_REFERENCE_OBJS)
 
 # Build + run every tests\unit\*.c and tests\integration\*.c.
 # nmake has no $(wildcard); a cmd FOR loop discovers the sources at run time.
@@ -1026,21 +1040,21 @@ check-public-headers:
 	@echo CHECK public headers
 	@$(CC) /nologo /std:c11 /W3 /WX /I include /Zs tests\public_headers.c
 
-test-unit: libs
+test-unit: libs $(TEST_REFERENCE_LIB)
 	@if not exist $(BIN)\tests\unit mkdir $(BIN)\tests\unit
 	@for %%f in (tests\unit\*.c) do @( \
 		echo TEST %%~nf && \
 		$(CC) $(TEST_CFLAGS) $(TEST_INCLUDES) /Fo$(BIN)\tests\unit\ \
-			tests\unit\%%~nf.c $(LIB_CORE) /Fe$(BIN)\tests\unit\%%~nf.exe $(TEST_LINK) && \
+			tests\unit\%%~nf.c /Fe$(BIN)\tests\unit\%%~nf.exe $(TEST_LINK) && \
 		$(BIN)\tests\unit\%%~nf.exe || exit /b 1 )
 	@echo All unit tests passed.
 
-test-integration: libs
+test-integration: libs $(TEST_REFERENCE_LIB)
 	@if not exist $(BIN)\tests\integration mkdir $(BIN)\tests\integration
 	@for %%f in (tests\integration\*.c) do @( \
 		echo TEST %%~nf && \
 		$(CC) $(TEST_CFLAGS) $(TEST_INCLUDES) /Fo$(BIN)\tests\integration\ \
-			tests\integration\%%~nf.c $(LIB_CORE) /Fe$(BIN)\tests\integration\%%~nf.exe $(TEST_LINK) && \
+			tests\integration\%%~nf.c /Fe$(BIN)\tests\integration\%%~nf.exe $(TEST_LINK) && \
 		$(BIN)\tests\integration\%%~nf.exe || exit /b 1 )
 	@echo All integration tests passed.
 
