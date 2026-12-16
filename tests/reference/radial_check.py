@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Giovanni MARIANO
+# SPDX-License-Identifier: MPL-2.0
+
 """Optional NumPy cross-check for the homogeneous P0 case in test_mg_reference.c.
 
 Integrate the attenuated source along all flight lengths and direction

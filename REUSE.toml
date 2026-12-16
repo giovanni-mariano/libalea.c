@@ -8,7 +8,19 @@ SPDX-PackageSupplier = "Giovanni MARIANO"
 SPDX-PackageDownloadLocation = "https://github.com/giovanni-mariano/libalea.c"
 
 [[annotations]]
-path = ".gitignore"
+path = [".gitignore", ".codex/config.toml", ".codex/agents/*.toml", "AGENTS.md"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Giovanni MARIANO"
+SPDX-License-Identifier = "MPL-2.0"
+
+[[annotations]]
+path = "plan/**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Giovanni MARIANO"
+SPDX-License-Identifier = "MPL-2.0"
+
+[[annotations]]
+path = "examples/python/*.ipynb"
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Giovanni MARIANO"
 SPDX-License-Identifier = "MPL-2.0"
