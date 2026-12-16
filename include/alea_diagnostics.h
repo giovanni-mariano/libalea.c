@@ -94,6 +94,16 @@ typedef struct {
     const double* response;
 } alea_coupled_detector_t;
 
+/** Compute deterministic uncollided Green rows for a coupled, optionally
+ * meshed model. Output is [detector][region][N+P] in counts per emitted
+ * particle. Supply the actual clipped region volumes in cm^3, or zero to
+ * skip scoring a region. The aperture, geometry and output conventions of
+ * alea_direct_green_row apply. No Random Ray tracks, sampled volumes or
+ * source densities are needed. */
+alea_error_t alea_direct_green_many(alea_system_t* sys,
+    const alea_mg_coupled_t* model, const alea_coupled_detector_t* detectors,
+    size_t detector_count, double* direct);
+
 /** Coupled forward aperture rate, adjoint Green row and contribution map.
  * Uses the array conventions of alea_detector_response_production, with
  * [region][N+P] layout and neutron groups first. The scattered row includes

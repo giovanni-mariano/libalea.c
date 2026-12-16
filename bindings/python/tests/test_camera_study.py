@@ -16,6 +16,8 @@ _study_path = Path(__file__).resolve().parents[3] / "examples/python/camera_stud
 _backend = runpy.run_path(str(_study_path))
 CameraStudy = _backend["CameraStudy"]
 plasma_green = _backend["plasma_green"]
+plasma_measures = _backend["plasma_measures"]
+poloidal_kernel = _backend["poloidal_kernel"]
 
 
 @pytest.fixture(scope="module")
@@ -154,6 +156,58 @@ def test_plasma_green_grid_and_volumes(plasma_map):
         assert np.isfinite(coefficients).all()
         assert np.any(coefficients > 0)
         assert not coefficients[:, volumes == 0, :].any()
+
+
+@pytest.mark.parametrize("n", [10, 20, 40])
+def test_plasma_measures_preserve_area_and_volume(n):
+    areas, volumes = plasma_measures(n)
+    assert areas.shape == volumes.shape == (n, n)
+    assert (areas >= 0).all() and (volumes >= 0).all()
+    np.testing.assert_array_equal(areas > 0, volumes > 0)
+    np.testing.assert_allclose(areas.sum(), np.pi, rtol=2e-15)
+    np.testing.assert_allclose(volumes.sum(), 6 * np.pi**2, rtol=2e-15)
+    refinement = n // 10
+    for grid, coarse in zip((areas, volumes), plasma_measures(10)):
+        coarsened = grid.reshape(10, refinement, 10, refinement).sum(axis=(1, 3))
+        np.testing.assert_allclose(coarsened, coarse, rtol=1e-12, atol=1e-14)
+
+
+def test_poloidal_kernel_uses_clipped_edge_volume_per_area():
+    # Integrate vertically in the clipped outer bin with R-3 in [.4, .6].
+    offset = np.array([.4, .6])
+    top = np.sqrt(1 - offset**2)
+    area = np.diff((offset * top + np.arcsin(offset)) / 2 - .8 * offset).item()
+    moment = np.diff(-top**3 / 3 - .4 * offset**2).item()
+    areas, volumes = plasma_measures()
+    kernel = poloidal_kernel(np.ones((10, 10), dtype=int))
+    for iz, ir, sign in ((9, 7, 1), (0, 2, -1)):
+        volume = 2 * np.pi * (3 * area + sign * moment)
+        assert areas[iz, ir] == pytest.approx(area, rel=1e-12)
+        assert volumes[iz, ir] == pytest.approx(volume, rel=1e-12)
+        assert kernel[iz, ir] == pytest.approx(volume / area, rel=1e-12)
+    assert kernel[5, 5] == pytest.approx(2 * np.pi * 3.1)
+    with pytest.raises(ValueError, match="shape"):
+        poloidal_kernel(np.ones((10, 1)))
+
+
+def test_poloidal_kernel_preserves_nonuniform_camera_folds(plasma_map):
+    areas, volumes = plasma_map["areas"], plasma_map["volumes"]
+    expected_areas, expected_volumes = plasma_measures()
+    np.testing.assert_array_equal(areas, expected_areas)
+    np.testing.assert_array_equal(volumes, expected_volumes)
+
+    r_mid = (plasma_map["r_edges"][1:] + plasma_map["r_edges"][:-1]) / 2
+    z_mid = (plasma_map["z_edges"][1:] + plasma_map["z_edges"][:-1]) / 2
+    group = np.arange(1, 4)[:, None, None]
+    density = group * (1 + z_mid[:, None] / (group + 1)) * (r_mid / 3)**group
+    for field in ("direct", "scattered"):
+        values = np.moveaxis(plasma_map[field], -1, 1)
+        with np.errstate(divide="raise", invalid="raise"):
+            kernel = poloidal_kernel(np.where(areas > 0, values, np.inf))
+        assert not kernel[..., areas == 0].any()
+        area_fold = (kernel * density * areas).sum(axis=(-2, -1))
+        volume_fold = (values * density * volumes).sum(axis=(-2, -1))
+        np.testing.assert_allclose(area_fold, volume_fold, rtol=2e-15)
 
 
 def test_plasma_green_collapses_to_d034_on_matched_rays(study, plasma_map):

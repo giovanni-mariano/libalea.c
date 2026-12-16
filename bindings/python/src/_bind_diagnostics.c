@@ -403,7 +403,7 @@ done:
     return status;
 }
 
-static int diag_detectors(PyObject* config, size_t regions, size_t groups, PyObject* keep,
+static int diag_detectors(PyObject* config, size_t regions, size_t groups, bool green, PyObject* keep,
     diag_request_t* request) {
     PyObject* detectors = diag_sequence(diag_field(config, "detectors", true), "detectors");
     if (!detectors) return -1;
@@ -417,7 +417,7 @@ static int diag_detectors(PyObject* config, size_t regions, size_t groups, PyObj
     int status = request->detectors ? 0 : -1;
     for (size_t i = 0; status == 0 && i < request->detector_count; ++i)
         status = diag_detector(PyTuple_GET_ITEM(detectors, (Py_ssize_t)i), regions, groups,
-            request->mode != ALEA_RR_FORWARD, keep, &request->detectors[i]);
+            green, keep, &request->detectors[i]);
     Py_DECREF(detectors);
     return status;
 }
@@ -479,7 +479,8 @@ static int diag_planes(PyObject* item, diag_request_t* request) {
 
 static int diag_run_inputs(PyObject* config, size_t regions, size_t groups, PyObject* keep,
     diag_request_t* request) {
-    if (diag_detectors(config, regions, groups, keep, request) < 0) return -1;
+    if (diag_detectors(config, regions, groups, request->mode != ALEA_RR_FORWARD, keep, request) < 0)
+        return -1;
     if (request->mode != ALEA_RR_ADJOINT &&
         diag_values(config, "source", true, 2, (size_t[]){regions,groups}, keep, &request->source, NULL) < 0)
         return -1;
@@ -490,19 +491,23 @@ static int diag_run_inputs(PyObject* config, size_t regions, size_t groups, PyOb
     return 0;
 }
 
-static int diag_output_array(PyObject* result, const char* key, int rank, const size_t* shape,
-    double** data) {
+static PyArrayObject* diag_new_array(const char* key, int rank, const size_t* shape) {
     npy_intp dims[4];
     size_t bytes = sizeof(double);
     for (int i = 0; i < rank; ++i) {
         if (shape[i] > (size_t)NPY_MAX_INTP / bytes) {
             PyErr_Format(PyExc_OverflowError, "%s is too large for NumPy", key);
-            return -1;
+            return NULL;
         }
         dims[i] = (npy_intp)shape[i];
         bytes *= shape[i];
     }
-    PyArrayObject* array = (PyArrayObject*)PyArray_SimpleNew(rank, dims, NPY_FLOAT64);
+    return (PyArrayObject*)PyArray_SimpleNew(rank, dims, NPY_FLOAT64);
+}
+
+static int diag_output_array(PyObject* result, const char* key, int rank, const size_t* shape,
+    double** data) {
+    PyArrayObject* array = diag_new_array(key, rank, shape);
     if (!array) return -1;
     *data = PyArray_DATA(array);
     return dict_set_new(result, key, (PyObject*)array);
@@ -603,13 +608,8 @@ static int diag_finish(PyObject* result, const diag_request_t* request,
     return forward ? dict_set_new(result, "multiplication", PyFloat_FromDouble(out->multiplication)) : 0;
 }
 
-static PyObject* mod_detector_response(PyObject* module, PyObject* args, PyObject* kwds) {
-    (void)module;
-    static char* keywords[] = {"system", "config", NULL};
-    PyAleaSystemObject* system;
-    PyObject* input;
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O!O!:detector_response", keywords,
-        &PyAleaSystemType, &system, &PyDict_Type, &input)) return NULL;
+static PyObject* diag_response(PyAleaSystemObject* system, PyObject* input, bool direct_only) {
+    const char* operation = direct_only ? "direct_green" : "detector_response";
     if (!system->sys) {
         PyErr_SetString(PyExc_RuntimeError, "system must be initialized");
         return NULL;
@@ -631,13 +631,14 @@ static PyObject* mod_detector_response(PyObject* module, PyObject* args, PyObjec
      * reinitialization while a conversion or the native solver runs. */
     snapshot = alea_clone(system->sys);
     if (!snapshot) {
-        PyErr_SetString(PyExc_RuntimeError, "detector_response could not copy the system");
+        PyErr_Format(PyExc_RuntimeError, "%s could not copy the system", operation);
         goto done;
     }
     config = PyDict_Copy(input);
     if (!config || diag_size(config, "neutron_groups", true, true, &n) < 0 ||
         diag_size(config, "photon_groups", true, true, &p) < 0 ||
-        diag_size(config, "order", false, false, &order) < 0 || diag_controls(config, &request) < 0)
+        diag_size(config, "order", false, false, &order) < 0 ||
+        (!direct_only && diag_controls(config, &request) < 0))
         goto done;
     if (order > ALEA_RANDOM_RAY_MAX_ORDER) {
         PyErr_Format(PyExc_ValueError, "order must be at most %d", ALEA_RANDOM_RAY_MAX_ORDER);
@@ -653,24 +654,36 @@ static PyObject* mod_detector_response(PyObject* module, PyObject* args, PyObjec
         goto done;
     }
     model = diag_model(config, cells, n, p, order);
-    if (!model || diag_focus(config, model) < 0) goto done;
+    if (!model || (!direct_only && diag_focus(config, model) < 0)) goto done;
     const size_t regions = alea_mg_coupled_region_count(model);
     keep = PyList_New(0);
-    if (!keep || diag_run_inputs(config, regions, groups, keep, &request) < 0) goto done;
-    result = PyDict_New();
-    if (!result || diag_allocate_outputs(result, &request, regions, groups, &out) < 0) goto done;
+    if (!keep) goto done;
+    if (direct_only) {
+        if (diag_detectors(config, regions, groups, true, keep, &request) < 0) goto done;
+        PyArrayObject* direct = diag_new_array("direct", 3,
+            (size_t[]){request.detector_count,regions,groups});
+        if (!direct) goto done;
+        result = (PyObject*)direct;
+        out.direct = PyArray_DATA(direct);
+    } else {
+        if (diag_run_inputs(config, regions, groups, keep, &request) < 0) goto done;
+        result = PyDict_New();
+        if (!result || diag_allocate_outputs(result, &request, regions, groups, &out) < 0) goto done;
+    }
 
     alea_error_t status;
     sighandler_func old_sigint = install_sigint();
     Py_BEGIN_ALLOW_THREADS
-    status = diag_solve(snapshot, model, &request, &out);
+    status = direct_only
+        ? alea_direct_green_many(snapshot, model, request.detectors, request.detector_count, out.direct)
+        : diag_solve(snapshot, model, &request, &out);
     Py_END_ALLOW_THREADS
     if (restore_sigint(old_sigint)) goto done;
     if (status != ALEA_OK) {
-        diag_error("detector_response failed", status);
+        diag_error(direct_only ? "direct_green failed" : "detector_response failed", status);
         goto done;
     }
-    success = diag_finish(result, &request, &out, groups) == 0;
+    success = direct_only || diag_finish(result, &request, &out, groups) == 0;
 done:
     if (model) alea_mg_coupled_destroy(model);
     if (snapshot) alea_destroy(snapshot);
@@ -683,4 +696,24 @@ done:
     Py_XDECREF(config);
     if (!success) Py_CLEAR(result);
     return result;
+}
+
+static PyObject* mod_detector_response(PyObject* module, PyObject* args, PyObject* kwds) {
+    (void)module;
+    static char* keywords[] = {"system", "config", NULL};
+    PyAleaSystemObject* system;
+    PyObject* input;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O!O!:detector_response", keywords,
+        &PyAleaSystemType, &system, &PyDict_Type, &input)) return NULL;
+    return diag_response(system, input, false);
+}
+
+static PyObject* mod_direct_green(PyObject* module, PyObject* args, PyObject* kwds) {
+    (void)module;
+    static char* keywords[] = {"system", "config", NULL};
+    PyAleaSystemObject* system;
+    PyObject* input;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O!O!:direct_green", keywords,
+        &PyAleaSystemType, &system, &PyDict_Type, &input)) return NULL;
+    return diag_response(system, input, true);
 }

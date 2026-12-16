@@ -16,37 +16,76 @@ X = _example["X"]
 Z_CUTS = _example["Z_CUTS"]
 
 
-def _plasma_volume_grid():
+def _plasma_grid_measures(n):
+    n = operator.index(n)
+    if n < 1:
+        raise ValueError("n must be positive")
     major = _example["PLASMA_MAJOR_RADIUS"]
     minor = _example["PLASMA_MINOR_RADIUS"]
-    offsets = np.linspace(-minor, minor, 11)
+    offsets = np.linspace(-minor, minor, n+1)
     r_edges = major + offsets
     z_edges = offsets.copy()
     z = z_edges[:, None]
 
-    # Integrate the square of each radial edge after clipping it to the
-    # torus interval [major - sqrt(minor²-z²), major + sqrt(minor²-z²)].
-    # The edge is constant between -crossing and crossing and follows the
-    # corresponding torus boundary outside that interval.
+    # Each clipped radial edge is constant between -crossing and crossing
+    # and follows the corresponding torus boundary outside that interval.
     crossing = np.sqrt(minor**2 - offsets**2)
     constant_z = np.clip(z, -crossing, crossing)
+    sides = np.sign(offsets)
 
-    def boundary_integral(height):
-        arc = height * np.sqrt(minor**2 - height**2) + minor**2 * np.arcsin(height / minor)
-        return (major**2 + minor**2) * height - height**3 / 3 + major * np.sign(offsets) * arc
+    def twice_circle_integral(height):
+        return height * np.sqrt(minor**2 - height**2) + minor**2 * np.arcsin(height / minor)
 
-    integral = r_edges**2 * constant_z + boundary_integral(z) - boundary_integral(constant_z)
-    volumes = np.pi * np.diff(np.diff(integral, axis=0), axis=1)
+    arc = twice_circle_integral(z)
+    constant_arc = twice_circle_integral(constant_z)
+    # Use the centered radial coordinate for area. The common major*z term
+    # cancels when differencing successive radial edges.
+    area_integral = offsets * constant_z + sides * (arc - constant_arc) / 2
+    areas = np.diff(np.diff(area_integral, axis=0), axis=1)
+
+    def squared_boundary_integral(height, arc):
+        return (major**2 + minor**2) * height - height**3 / 3 + major * sides * arc
+
+    volume_integral = (r_edges**2 * constant_z + squared_boundary_integral(z, arc)
+                       - squared_boundary_integral(constant_z, constant_arc))
+    volumes = np.pi * np.diff(np.diff(volume_integral, axis=0), axis=1)
 
     # A rectangle intersects the torus interior if its nearest point to the
     # minor-circle center is inside. Exclude tangencies within roundoff.
     nearest = np.maximum(0, np.maximum(offsets[:-1], -offsets[1:]))
     active = (nearest[:, None]**2 + nearest**2) < minor**2 * (1 - 8*np.finfo(float).eps)
-    return r_edges, z_edges, np.where(active, volumes, 0.)
+    return r_edges, z_edges, np.where(active, areas, 0.), np.where(active, volumes, 0.)
 
 
-def _plasma_camera(*, ray_count=32768, cosine_bins=8, direction_azimuths=12):
-    grid = _plasma_volume_grid()
+def _plasma_volume_grid(n=10):
+    r_edges, z_edges, _, volumes = _plasma_grid_measures(n)
+    return r_edges, z_edges, volumes
+
+
+def plasma_measures(n=10):
+    """Return clipped poloidal areas (cm²) and toroidal volumes (cm³) as [z, r] grids."""
+    _, _, areas, volumes = _plasma_grid_measures(n)
+    return areas, volumes
+
+
+def poloidal_kernel(values, n=10):
+    """Convert Green coefficients [..., z, r] to kernels for integration over area.
+
+    Multiply by volume per poloidal area in cm. Integrating the result against
+    volumetric emission density over the clipped areas gives the detector rate.
+    """
+    values = np.asarray(values)
+    areas, volumes = plasma_measures(n)
+    if values.shape[-2:] != areas.shape:
+        raise ValueError(f"values must end in [z, r] axes of shape {areas.shape}")
+    active = areas > 0
+    volume_per_area = np.divide(volumes, areas, out=np.zeros_like(volumes), where=active)
+    kernel = np.zeros_like(values, dtype=np.result_type(values, volume_per_area))
+    return np.multiply(values, volume_per_area, out=kernel, where=active)
+
+
+def _plasma_camera(*, n=10, ray_count=32768, cosine_bins=8, direction_azimuths=12):
+    grid = _plasma_volume_grid(n)
     system, config = _example["camera"](grid)
     config["options"]["ray_count"] = ray_count
     for detector in config["detectors"]:
@@ -57,7 +96,8 @@ def _plasma_camera(*, ray_count=32768, cosine_bins=8, direction_azimuths=12):
 def plasma_green(*, samples=2, ray_count=32768, cosine_bins=8, direction_azimuths=12):
     """Solve the camera Green rows on a 10×10 R–Z plasma grid in cm.
 
-    Return clipped volumes [z, r] in cm³ and coefficients [tally, z, r, group]
+    Return clipped areas in cm² and volumes in cm³ as [z, r] grids,
+    plus coefficients [tally, z, r, group]
     in counts per emitted particle. Average scattered coefficients over samples
     consecutive ray seeds. The angular bin counts control aperture quadrature.
     """
@@ -80,7 +120,8 @@ def plasma_green(*, samples=2, ray_count=32768, cosine_bins=8, direction_azimuth
             direct[:, active, :] = result["direct"][:, :count, :]
         scattered[:, active, :] += result["scattered"][:, :count, :]
     scattered /= samples
-    return dict(r_edges=r_edges, z_edges=z_edges, volumes=volumes,
+    areas, _ = plasma_measures(volumes.shape[0])
+    return dict(r_edges=r_edges, z_edges=z_edges, areas=areas, volumes=volumes,
                 direct=direct, scattered=scattered)
 
 

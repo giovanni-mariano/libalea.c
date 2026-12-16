@@ -1551,3 +1551,94 @@ quadrature from 8 × 12 to 48 × 64 polar cosine and azimuth bins. Refining
 the angular quadrature reduced visible banding in the direct response.
 Average scattered terms over four sets of 131072 chords. Sampling noise,
 aperture discretization and volume averaging remain sources of error.
+
+## D037 Separate geometrical visibility, penetration and sampling error
+
+2026-12-13 · Upper neutron camera validation
+
+Use [the validation notebook](../examples/python/06_camera_validation.ipynb)
+to compare the native aperture sweep with a source-to-disk Sobol integral.
+The new C function `alea_direct_green_many` and Python function
+`pyalea.direct_green` trace the meshed detector rows without a random
+track set. This lets small clipped source bins contribute even when no
+random chord would have sampled them. Physical source volumes and the
+aperture rule still determine the normalization and discretization error.
+
+### Visibility and opacity
+
+Scale both metal layers together so that the transparent and nearly
+black limits apply to the entire assembly. Treat the fast totals as
+absorption in this sweep. The [reference](../examples/python/camera_validation.py)
+solves line intersections with both empty bores and applies attenuation
+over the remaining lengths. At the specified acceptance all accepted
+rays stay within the transverse block bounds in both slabs. Changing
+the geometry or aperture requires revisiting this assumption.
+
+For a uniform toroidal source emitting a million fast neutrons per second,
+four independently scrambled sets of 2²² points gave the following
+[direct responses](tokamak_camera_opacity.png). Widths are for a point
+emitter at x = 3 cm, y = 0, scanned vertically beyond the plasma to bracket
+both crossings. Cross-talk is the native upper detector rate for a lower
+half source divided by its rate for equal emission in the upper half.
+
+| Scale | Native counts/s | Reference counts/s | FWHM (cm) | Cross-talk |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 35.6940 | 35.6995 | 1.985 | 56.29% |
+| 1 | 23.0441 | 23.0437 | 1.389 | 43.12% |
+| 10 | 12.6527 | 12.6515 | 1.017 | 24.89% |
+| 1000 | 11.3652 | 11.4183 | 0.966 | 22.66% |
+
+Perfect visibility through both bores gives 11.4074 counts/s. The finite
+1000× reference is slightly higher because grazing paths can penetrate.
+At baseline, 50.50% of direct counts traversed metal in either layer,
+including 29.74% that traversed the collimator metal. The earlier estimate
+of about half included the upstream panel.
+
+### Discretization and scattering
+
+For [map convergence](tokamak_camera_validation.png), compare the
+[tabulated results](tokamak_camera_validation.txt) using the
+volume-weighted relative L2 error with the reference at matching resolution.
+With 2 × 4 disk nodes and 48 × 64 angular directions per node the baseline
+uniform-source rate differed by only 0.002% on all three grids. Spatial
+errors increased from 0.78% to 2.42% to 5.15% at 10, 20 and 40 bins per
+axis. Increasing angular sampling to 128 × 256 on the 40 × 40 grid reduced
+the difference to 0.97%. The reference standard error in this norm was
+0.49%. This comparison cannot certify sub-percent spatial accuracy.
+
+Restore the original transfer matrices for the separate scattering test.
+The scattered neutron rate was 0.519–0.524 counts/s across 32768, 131072
+and 524288 rays per set with 16, 8 and 4 sets respectively. Direct response
+was about 44 times the scattered rate. These runs test statistical
+repeatability with a fixed metal mesh. Independent validation of multiple
+scattering and realistic multigroup materials remains open.
+
+## D037b Integrate the toroidal response over poloidal area
+
+2026-12-13 · Axisymmetric plasma sources
+
+Retain the per-particle Green matrix for sources specified by total
+emission in each toroidal bin. For a volumetric emissivity constant in
+each bin, also expose the area-averaged poloidal kernel in counts cm per
+emitted particle. At a point, integrating the Green function over toroidal
+angle multiplies its mean by 2π. The factor R in the volume element
+changes the spatial weighting.
+
+For a finite bin, use the actual toroidal volume divided by the clipped
+poloidal area. This equals 2π times the area-weighted radius, including
+bins cut by the plasma boundary. Set inactive bins to zero. The
+[example helper](../examples/python/camera_study.py) computes both
+measures analytically for this circular torus. No new transport solve
+is needed. The conversion cannot recover a toroidally localized source.
+
+In the [neutron comparison](tokamak_neutron_kernel.png), the upper
+detector's largest per-particle response occurs between R = 2.0 and
+2.2 cm. Its largest poloidal kernel occurs between R = 3.8 and 4.0 cm.
+Both bins lie between Z = 0.4 and 0.6 cm. In the
+[gamma comparison](tokamak_gamma_kernel.png) both maxima occur on the
+outboard side. The two columns have different units and color scales.
+
+For the Gaussian source in notebook 05, the area and volume folds agree
+for all four channels. The same check passed for uniform emission density
+in the 13 direct calculations of D037. The original matrix, cross-talk
+and total rates are unchanged.

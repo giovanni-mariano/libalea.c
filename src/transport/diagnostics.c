@@ -543,6 +543,43 @@ static bool overlaps_outputs(const detector_buffer_t* outputs, size_t count,
     return false;
 }
 
+alea_error_t alea_direct_green_many(alea_system_t* sys,
+    const alea_mg_coupled_t* model, const alea_coupled_detector_t* detectors,
+    size_t detector_count, double* direct) {
+    if (!sys || !model || !detectors || !direct) return ALEA_ERR_NULL_ARG;
+    if (!detector_count) return ALEA_ERR_INVALID_ARG;
+    const size_t regions = model->region_count;
+    const size_t groups = model->neutron_groups + model->photon_groups;
+    if (detector_count > SIZE_MAX / sizeof(*detectors) ||
+        detector_count > SIZE_MAX / sizeof(*direct) / regions / groups)
+        return ALEA_ERR_OVERFLOW;
+    const size_t row_size = regions * groups;
+    const detector_buffer_t output = {direct, detector_count * row_size * sizeof(*direct)};
+    if (buffers_overlap(output, (detector_buffer_t){detectors, detector_count * sizeof(*detectors)}))
+        return ALEA_ERR_INVALID_ARG;
+    alea_error_t error = alea_characteristic_validate_geometry(sys);
+    if (error != ALEA_OK) return error;
+
+    for (size_t i = 0; i < detector_count; ++i) {
+        const alea_direct_problem_t p = coupled_detector_problem(model, &detectors[i]);
+        if (buffers_overlap(output, (detector_buffer_t){p.volumes, regions * sizeof(*p.volumes)}) ||
+            buffers_overlap(output, (detector_buffer_t){p.response, groups * sizeof(*p.response)}))
+            return ALEA_ERR_INVALID_ARG;
+        error = validate_detector(sys, &p, model, true);
+        if (error != ALEA_OK) return error;
+    }
+
+    for (size_t i = 0; i < detector_count; ++i) {
+        const alea_direct_problem_t p = coupled_detector_problem(model, &detectors[i]);
+        const detector_run_t run = {
+            .sys = sys, .model = model, .detector = &p, .direct = direct + i * row_size
+        };
+        error = trace_aperture(&run, NULL, NULL);
+        if (error != ALEA_OK) return error;
+    }
+    return ALEA_OK;
+}
+
 static alea_error_t detector_response_batch(alea_system_t* sys,
     const alea_mg_coupled_t* model, alea_rr_mode_t mode,
     const alea_coupled_detector_t* detectors, size_t detector_count,

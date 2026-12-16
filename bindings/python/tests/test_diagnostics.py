@@ -1,10 +1,19 @@
 # SPDX-FileCopyrightText: 2026 Giovanni MARIANO
 # SPDX-License-Identifier: MPL-2.0
 
+import runpy
+from pathlib import Path
+
 import numpy as np
 import pytest
 
 import pyalea
+
+
+@pytest.fixture(scope="module")
+def camera_backend():
+    path = Path(__file__).resolve().parents[3] / "examples/python/camera_study.py"
+    return runpy.run_path(str(path))
 
 
 def _vacuum():
@@ -171,3 +180,66 @@ def test_solve_inputs_survive_python_coercion_side_effects():
     assert system.cell_count == 0
     np.testing.assert_array_equal(actual["rates"], expected["rates"])
     np.testing.assert_array_equal(actual["direct"], expected["direct"])
+
+
+def test_direct_green_matches_d036_adjoint(camera_backend):
+    system, config, _ = camera_backend["_plasma_camera"]()
+    expected = pyalea.detector_response(system, dict(config, mode="adjoint"))["direct"]
+    direct_config = {key: value for key, value in config.items() if key not in ("options", "focus")}
+    direct = pyalea.direct_green(system=system, config=direct_config)
+    assert direct.dtype == np.float64 and direct.flags.owndata
+    assert direct.flags.c_contiguous
+    np.testing.assert_array_equal(direct, expected)
+
+
+@pytest.mark.parametrize("bins", [20, 40])
+def test_refined_plasma_grid_preserves_clipped_volumes(camera_backend, bins):
+    volume_grid = camera_backend["_plasma_volume_grid"]
+    _, _, coarse = volume_grid()
+    r_edges, z_edges, volumes = volume_grid(bins)
+    assert r_edges.shape == z_edges.shape == (bins + 1,)
+    assert volumes.shape == (bins, bins)
+    half_torus = 3 * np.pi**2
+    np.testing.assert_allclose([volumes[:bins//2].sum(), volumes[bins//2:].sum()],
+                               half_torus, rtol=2e-15)
+    refinement = bins // 10
+    coarsened = volumes.reshape(10, refinement, 10, refinement).sum(axis=(1, 3))
+    np.testing.assert_allclose(coarsened, coarse, rtol=1e-12, atol=1e-14)
+
+
+def test_direct_green_traces_fine_plasma_without_chord_coverage(camera_backend):
+    system, config, (_, _, volumes) = camera_backend["_plasma_camera"](n=40, ray_count=1)
+    result = pyalea.direct_green(system, config)
+    region_volumes = config["detectors"][0]["volumes"]
+    assert result.shape == (4, len(region_volumes), 3)
+    assert np.count_nonzero(region_volumes) == np.count_nonzero(volumes)
+    assert np.isfinite(result).all()
+    assert np.any(result > 0)
+    assert not result[:, region_volumes == 0, :].any()
+
+
+@pytest.mark.parametrize("changes, error", [
+    (dict(volumes=[1]), ValueError),
+    (dict(volumes=[1, -1]), ValueError),
+    (dict(response=[1, -1]), ValueError),
+    (dict(normal=[0, 0, 0]), ValueError),
+    (dict(max_distance=0), ValueError),
+    (dict(cosine_bins=0), ValueError),
+    (dict(cosine_bins=2**63, direction_azimuths=4), OverflowError),
+])
+def test_direct_green_rejects_invalid_detector(changes, error):
+    system, config = _vacuum()
+    config["detectors"] = [dict(config["detectors"][0], **changes)]
+    with pytest.raises(error):
+        pyalea.direct_green(system, config)
+
+
+def test_direct_green_requires_volumes_and_valid_geometry():
+    system, config = _vacuum()
+    volumes = config["detectors"][0].pop("volumes")
+    with pytest.raises(KeyError, match="volumes"):
+        pyalea.direct_green(system, config)
+    config["detectors"][0]["volumes"] = volumes
+    system.surface_set_boundary(1, "reflective")
+    with pytest.raises(RuntimeError, match="direct_green failed"):
+        pyalea.direct_green(system, config)

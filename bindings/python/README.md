@@ -120,6 +120,39 @@ beside the camera notebook. The adjoint solve produces response coefficients
 for 88 toroidal source bins. Select the emitted group and plot direct,
 scattered or total counts per emitted particle. The example folds a Gaussian
 emission density with these coefficients and the clipped bin volumes.
+For axisymmetric volumetric emissivity, the same notebook compares the
+toroidal mean and the poloidal kernel. The camera helper expects the last
+two axes of its input to be Z and R.
+
+```python
+from camera_study import plasma_green, poloidal_kernel
+
+gf = plasma_green()
+mean = (gf["direct"] + gf["scattered"])[..., 0]  # fast neutron emission
+kernel = poloidal_kernel(mean)                    # counts cm per particle
+# For a source density q[z, r] in particles per cubic cm per second
+# rates = (kernel * q * gf["areas"]).sum(axis=(-2, -1))
+```
+
+The example helper uses this camera's circular plasma boundary. For
+other geometries, compute the area and volume of each actual source bin.
+
+To check camera opacity and numerical convergence, open
+[06_camera_validation.ipynb](../../examples/python/06_camera_validation.ipynb).
+Keep `camera_validation.py` with the other camera helpers. This notebook
+also needs SciPy for its independent Sobol reference. Select **Run All**
+after rebuilding PyAlea and restarting the kernel. The study compares
+the upper neutron channel with an analytic calculation of bore lengths
+and separates disk, angular, spatial and random sampling effects.
+
+Use `direct = pyalea.direct_green(system, config)` for the uncollided
+response alone. Supply the same groups, materials, cell assignments,
+meshes and detectors as for `detector_response`, including physical source
+volumes. The result is a NumPy array indexed by detector, region and
+emitted group in counts per emitted particle. Zero-volume regions score
+zero. This calculation uses deterministic aperture quadrature and ignores
+the source, solve mode, random track options, focus and contribution
+settings. Scattering and secondary production require the full solver.
 
 The initial solve of the command-line camera also compares the absorption sensitivity from the
 contribution map with two forward perturbations using identical chords.

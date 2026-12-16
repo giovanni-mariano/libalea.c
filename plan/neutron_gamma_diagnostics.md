@@ -45,6 +45,13 @@ of the matrix. Reuse it across plasma profiles with fixed geometry, transport
 data, source bases and detector model. The product $A_{d,k,j,g}S_{j,g}$
 attributes the measured rate to the emitting plasma region and group.
 
+For axisymmetric volumetric emissivity $q$, an equivalent poloidal
+representation uses $K=R\int_0^{2\pi} G\,d\phi$. In each finite bin
+multiply the count per emitted particle by its toroidal volume divided
+by its clipped poloidal area. Integrate $Kq$ over area. The measured
+rate is unchanged. See the [neutron](tokamak_neutron_kernel.png) and
+[gamma](tokamak_gamma_kernel.png) comparisons.
+
 ## Transport design
 
 1. Reuse ALEA's [hierarchical batch ray API](../include/alea_raycast.h) and
@@ -268,6 +275,18 @@ Use common group data to isolate transport error. Then proceed in this order.
 13. D034 exposes the coupled detector solve and Green matrix operations
     in PyAlea. Compare the synthetic camera with the C regression before
     extending the solver to automatic refinement and sensitivity studies.
+14. D035 adds an interactive camera study with profile mixing, detector
+    rates, surface balance and absorption perturbations.
+15. D036 resolves the plasma Green functions on a toroidal R–Z grid.
+16. D037 checks the [direct neutron response](tokamak_camera_opacity.png)
+    against an independent visibility and attenuation integral. Run the
+    [validation notebook](../examples/python/06_camera_validation.ipynb)
+    to compare [map and rate convergence](tokamak_camera_validation.png)
+    and measure the scattered signal across independent ray sets. Refine
+    angular quadrature alongside the plasma grid.
+17. D037b compares equal total emission and equal volumetric emissivity
+    in the [spatial Green function notebook](../examples/python/05_plasma_green.ipynb).
+    Verify that area and volume integration give identical detector rates.
 
 The continuous-energy comparison remains necessary to quantify errors from
 the energy groups and reaction data. Full-machine geometry support and
