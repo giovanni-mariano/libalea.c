@@ -315,6 +315,17 @@ P0 sum against the integrated elastic and inelastic cross sections and
 compares P1 and P2 across two seeds. These checks use the same evaluation.
 Independent processing and tokamak channel benchmarks remain open.
 
+### D018 follow-up on level energies at group boundaries
+
+2026-12-16 · Keep the same group assignment when `long double` runs at
+binary64 precision, as observed under Memcheck. For a discrete CM angle,
+compare the laboratory energy in MeV with the group edge. When rounding
+could change the sign, retain the product and sum residuals with separate
+binary exponents. The rounding bound selects the calculation only.
+An exact internal tie belongs to the higher-energy group, and the upper
+cutoff is inclusive. [Regression tests](../tests/unit/test_elastic_angular.c)
+cover both sides of an edge, exact ties and cancellation at extreme scales.
+
 ## D019 Separate neutron production from attenuation
 
 2026-12-13 · Implemented in phase 5 · Extends [D018](#d018-add-single-neutron-inelastic-transfer)

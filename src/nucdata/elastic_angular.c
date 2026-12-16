@@ -70,44 +70,91 @@ static long double level_energy_difference(const angular_projection_t* p,
     return fmal(p->minor_speed, p->minor_speed, difference);
 }
 
-/* Add a term to a floating-point expansion, retaining each sum's rounding
- * error in order of increasing magnitude. Its last term determines the sign. */
-static void add_energy_term(long double* terms, size_t* count, long double term) {
+typedef struct {
+    double fraction;
+    int exponent;
+} energy_term_t;
+
+static energy_term_t normalize_energy_term(double fraction, int exponent) {
+    int shift;
+    fraction = frexp(fraction, &shift);
+    return (energy_term_t){fraction, exponent + shift};
+}
+
+/* Grow a binary64 expansion in order of increasing magnitude. Separate
+ * exponents keep even tiny terms available after larger terms cancel. */
+static void add_energy_term(energy_term_t* terms, size_t* count,
+                            double fraction, int exponent) {
+    if (fraction == 0.0) return;
+    energy_term_t term = normalize_energy_term(fraction, exponent);
     size_t kept = 0;
     for (size_t i = 0; i < *count; i++) {
-        long double sum = term + terms[i];
-        long double part = sum - term;
-        long double error = (term - (sum - part)) + (terms[i] - part);
-        if (error != 0.0L) terms[kept++] = error;
-        term = sum;
+        energy_term_t small = terms[i];
+        if (term.fraction == 0.0) {
+            term = small;
+            continue;
+        }
+        if (term.exponent < small.exponent ||
+            (term.exponent == small.exponent && fabs(term.fraction) < fabs(small.fraction))) {
+            energy_term_t swap = term;
+            term = small;
+            small = swap;
+        }
+        const int gap = term.exponent - small.exponent;
+        /* Below half an ulp, even toward the smaller binade, the smaller
+         * term is already the full addition residual. */
+        if (gap > DBL_MANT_DIG + 1) {
+            terms[kept++] = small;
+            continue;
+        }
+        const double aligned = scalbn(small.fraction, -gap);
+        const volatile double sum = term.fraction + aligned;
+        const double error = aligned - (sum - term.fraction);
+        if (error != 0.0) terms[kept++] = normalize_energy_term(error, term.exponent);
+        term = normalize_energy_term(sum, term.exponent);
     }
-    terms[kept++] = term;
+    if (term.fraction != 0.0) terms[kept++] = term;
     *count = kept;
 }
 
-static void add_energy_product(long double* terms, size_t* count,
-                               long double a, long double b) {
-    long double product = a * b;
-    add_energy_term(terms, count, fmal(a, b, -product));
-    add_energy_term(terms, count, product);
+static void add_energy_product(energy_term_t* terms, size_t* count,
+                               double a, double b, int exponent) {
+    const volatile double product = a * b;
+    add_energy_term(terms, count, fma(a, b, -product), exponent);
+    add_energy_term(terms, count, product, exponent);
 }
 
-static long double compare_level_energy(const angular_projection_t* p,
-                                       double edge, double mu) {
-    long double delta = level_energy_difference(p, edge, mu);
-    if (p->cross_term == 0.0L ||
-        fabsl(delta) > 8.0L * LDBL_EPSILON * fmaxl(p->energy, edge)) return delta;
+static int compare_level_energy(const angular_projection_t* p, double edge, double mu) {
+    const long double scale = fmaxl(DBL_MIN, fmaxl(p->energy, edge));
+    if (isfinite(scale)) {
+        const long double delta = level_energy_difference(p, edge, mu);
+        /* Long double arithmetic can run at binary64 precision. The bound
+         * also covers rounding at subnormal energies. */
+        if (fabsl(delta) > 16.0L * DBL_EPSILON * scale)
+            return delta < 0.0L ? -1 : 1;
+    }
 
-    /* A close comparison needs the residuals of the two squares, the two
-     * parts of the rounded cross term times mu, and the edge itself. */
-    long double terms[9] = {-edge};
-    size_t count = 1;
-    long double cross_error = fmal(2.0L * p->major_speed, p->minor_speed, -p->cross_term);
-    add_energy_product(terms, &count, p->major_speed, p->major_speed);
-    add_energy_product(terms, &count, p->minor_speed, p->minor_speed);
-    add_energy_product(terms, &count, p->cross_term, mu);
-    add_energy_product(terms, &count, cross_error, mu);
-    return terms[count - 1];
+    /* Compare a*a + b*b + 2*a*b*mu - edge exactly. Multiply normalized
+     * fractions so neither products nor their residuals lose exponent range. */
+    int a_exp, b_exp, mu_exp, edge_exp;
+    const double a = frexp((double)p->major_speed, &a_exp);
+    const double b = frexp((double)p->minor_speed, &b_exp);
+    const double cosine = frexp(mu, &mu_exp);
+    const double edge_fraction = frexp(edge, &edge_exp);
+    const volatile double cross = a * b;
+    const double cross_error = fma(a, b, -cross);
+    const int cross_exp = 1 + a_exp + b_exp + mu_exp;
+
+    /* The edge plus up to two components for each of the four products. */
+    energy_term_t terms[9];
+    size_t count = 0;
+    add_energy_term(terms, &count, -edge_fraction, edge_exp);
+    add_energy_product(terms, &count, a, a, 2 * a_exp);
+    add_energy_product(terms, &count, b, b, 2 * b_exp);
+    add_energy_product(terms, &count, cross, cosine, cross_exp);
+    add_energy_product(terms, &count, cross_error, cosine, cross_exp);
+    if (count == 0) return 0;
+    return terms[count - 1].fraction < 0.0 ? -1 : 1;
 }
 
 static long double edge_coordinate(const angular_projection_t* p, double edge) {
@@ -127,12 +174,12 @@ static long double edge_coordinate(const angular_projection_t* p, double edge) {
 static size_t outgoing_group(const angular_projection_t* p, double mu, long double x,
                              bool atom) {
     double energy = p->level ? 0.0 : (double)(p->energy * energy_ratio(p, x));
-    if (atom && (p->level ? compare_level_energy(p, p->bounds[0], mu) > 0.0L
+    if (atom && (p->level ? compare_level_energy(p, p->bounds[0], mu) > 0
                           : energy > p->bounds[0])) return p->groups;
     size_t lo = 0, hi = p->groups;
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
-        bool below = p->level ? compare_level_energy(p, p->bounds[mid + 1], mu) < 0.0L
+        bool below = p->level ? compare_level_energy(p, p->bounds[mid + 1], mu) < 0
                               : energy < p->bounds[mid + 1];
         if (below) lo = mid + 1;
         else hi = mid;

@@ -304,4 +304,42 @@ TEST(level_cm_atom_with_energy_within_roundoff_of_an_edge) {
     }
 }
 
+TEST(level_cm_atom_group_membership_at_extreme_scales) {
+    const struct {
+        double translation, outgoing, mu, edge;
+        int side;
+    } cases[] = {
+        /* The backward speed is exactly 2^-11, so this is a tie. */
+        {0x1.f3ed3e569da76p+41, 0x1.f3ed3e569da75p+41, -1.0, 0x1p-22, 0},
+        /* The near-backward energy is just below the normal edge. */
+        {0x1.020280cc08873p-484, 0x1.020280cc08873p-484, -0x1.fffffffffffffp-1,
+         0x1.04090ba1852d5p-1020, -1},
+        /* The large square cancels the edge, leaving only tiny terms. */
+        {1.0, 0x1p-1074, 0.0, 1.0, 1},
+        {1.0, 0x1p-1074, -1.0, 1.0, -1},
+        {0x1p-537, 0x1p-1074, 0.0, 0x1p-1074, 1},
+        /* Both individual squares overflow binary64, but the atom stops. */
+        {0x1p+1023, 0x1p+1023, -1.0, 0x1p-1074, -1},
+    };
+    double cosine[33];
+    alea_nuc_angular_point_t point = {
+        .type = ALEA_NUC_ANG_EQUIPROBABLE, .n_cosines = 33, .cosine = cosine,
+    };
+    for (size_t j = 0; j < sizeof(cases) / sizeof(cases[0]); j++) {
+        for (size_t i = 0; i < 33; i++) cosine[i] = cases[j].mu;
+        const double bounds[] = {4.0 * cases[j].edge, cases[j].edge, 0.0};
+        const size_t group = cases[j].side < 0 ? 1 : 0;
+        double row[2] = {0.0};
+        ASSERT_EQ(alea_nuc_level_project(&point, cases[j].translation, cases[j].outgoing,
+                                        bounds, 2, 0, 1.0, row), ALEA_OK);
+        ASSERT(row[group] == 1.0 && row[1 - group] == 0.0);
+
+        /* The same edge, when used as the upper cutoff, includes a tie. */
+        double clipped = 0.0;
+        ASSERT_EQ(alea_nuc_level_project(&point, cases[j].translation, cases[j].outgoing,
+                                        bounds + 1, 1, 0, 1.0, &clipped), ALEA_OK);
+        ASSERT(clipped == (cases[j].side <= 0 ? 1.0 : 0.0));
+    }
+}
+
 TEST_MAIN()
