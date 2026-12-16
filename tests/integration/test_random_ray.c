@@ -7,6 +7,7 @@
 #include "transport/random_ray_internal.h"
 #include "util/alea_parallel.h"
 #include <float.h>
+#include <inttypes.h>
 #include <math.h>
 
 static const alea_random_ray_options_t sphere = {
@@ -84,10 +85,11 @@ typedef struct {
 
 typedef struct {
     double* directions;
+    const double* chords;
     uint64_t* offsets;
     reference_segment_t* segments;
     size_t count, capacity;
-    bool replay;
+    bool replay, callback_reached;
 } reference_tracks_t;
 
 /* Preserve the original sampler and full-diameter trace as the reference. */
@@ -130,20 +132,61 @@ static alea_error_t compare_tracks(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options, void* opaque) {
     (void)problem;
     reference_tracks_t* ref = opaque;
-    if (tracks->ray_count != options->ray_count ||
-        memcmp(tracks->directions, ref->directions, 3*tracks->ray_count*sizeof(double)) ||
-        memcmp(tracks->offsets, ref->offsets, (tracks->ray_count+1)*sizeof(uint64_t)))
+    ref->callback_reached = true;
+    const char* phase = ref->replay ? "replay" : "serial";
+    const size_t rays = tracks->ray_count;
+    if (rays != options->ray_count) {
+        fprintf(stderr, "compare_tracks (%s): ray count expected %zu, got %zu\n",
+                phase, options->ray_count, rays);
         return ALEA_ERR_INVALID_STATE;
-    for (size_t i = 0; i < ref->count; ++i) {
-        reference_segment_t* segment = &ref->segments[i];
-        if (tracks->region_indices[i] != segment->region) return ALEA_ERR_INVALID_STATE;
-        if (ref->replay) {
-            if (memcmp(&tracks->lengths[i], &segment->replay_length, sizeof(double)))
+    }
+    if (memcmp(tracks->directions, ref->directions, 3*rays*sizeof(double))) {
+        size_t i = 0;
+        while (!memcmp(&tracks->directions[i], &ref->directions[i], sizeof(double))) ++i;
+        fprintf(stderr, "compare_tracks (%s): ray %zu direction %c expected %a, got %a\n",
+                phase, i/3, "xyz"[i%3], ref->directions[i], tracks->directions[i]);
+        return ALEA_ERR_INVALID_STATE;
+    }
+    if (memcmp(tracks->offsets, ref->offsets, (rays+1)*sizeof(uint64_t))) {
+        size_t i = 0;
+        while (tracks->offsets[i] == ref->offsets[i]) ++i;
+        fprintf(stderr, "compare_tracks (%s): ray %zu %s offset[%zu] expected %" PRIu64
+                ", got %" PRIu64 "\n", phase, i ? i-1 : 0, i ? "end" : "start", i,
+                ref->offsets[i], tracks->offsets[i]);
+        return ALEA_ERR_INVALID_STATE;
+    }
+    const char* length_reference = ref->replay ? "serial" : "diameter reference";
+    const double radius = options->radius;
+    const double base_tolerance = 32*DBL_EPSILON*radius;
+    for (size_t ray = 0; ray < rays; ++ray) {
+        const size_t start = (size_t)ref->offsets[ray], end = (size_t)ref->offsets[ray+1];
+        for (size_t i = start; i < end; ++i) {
+            reference_segment_t* segment = &ref->segments[i];
+            if (tracks->region_indices[i] != segment->region) {
+                fprintf(stderr, "compare_tracks (%s): ray %zu segment %zu (flat index %zu) "
+                        "region expected %zu, got %zu\n",
+                        phase, ray, i-start, i, segment->region, tracks->region_indices[i]);
                 return ALEA_ERR_INVALID_STATE;
-        } else {
-            if (!(fabs(tracks->lengths[i] - segment->length) <= 32*DBL_EPSILON*sphere.radius))
+            }
+            const double* expected = ref->replay ? &segment->replay_length : &segment->length;
+            double tolerance = base_tolerance;
+            if (!ref->replay && i+1 == end) {
+                /* The sphere exit root amplifies roundoff by 1/mu near grazing.
+                 * Allow this only at the chord end, up to the coverage tolerance. */
+                const double mu = ref->chords[ray] / (2*radius);
+                tolerance = fmin(fmax(base_tolerance, 2*DBL_EPSILON*radius/mu), 1e-10*radius);
+            }
+            const bool mismatch = ref->replay
+                ? memcmp(&tracks->lengths[i], expected, sizeof(double)) != 0
+                : !(fabs(tracks->lengths[i] - *expected) <= tolerance);
+            if (mismatch) {
+                fprintf(stderr, "compare_tracks (%s): ray %zu segment %zu (flat index %zu, "
+                        "region %zu) length expected %a cm (%s), got %a cm\n",
+                        phase, ray, i-start, i, segment->region, *expected, length_reference,
+                        tracks->lengths[i]);
                 return ALEA_ERR_INVALID_STATE;
-            segment->replay_length = tracks->lengths[i];
+            }
+            if (!ref->replay) segment->replay_length = tracks->lengths[i];
         }
     }
     return ALEA_OK;
@@ -203,6 +246,7 @@ TEST(random_ray_per_chord_limits_preserve_order_and_replay) {
     double* chords = origins + 6*sphere.ray_count;
     reference_tracks_t ref = {
         .directions = origins + 3*sphere.ray_count,
+        .chords = chords,
         .offsets = calloc(sphere.ray_count+1, sizeof(*ref.offsets)),
         .segments = malloc(10*sphere.ray_count*sizeof(*ref.segments)),
         .capacity = 10*sphere.ray_count
@@ -226,9 +270,18 @@ TEST(random_ray_per_chord_limits_preserve_order_and_replay) {
     serial_trace_t serial = {sys, model, &problem, &sphere, compare_tracks, &ref, ALEA_ERR_INVALID_STATE};
     ASSERT_EQ(alea_parallel_for(1, 1, 1, ALEA_PARALLEL_STATIC_BLOCK, trace_on_caller, &serial, NULL),
               ALEA_PARALLEL_OK);
+    if (serial.error != ALEA_OK && !ref.callback_reached)
+        fprintf(stderr, "compare_tracks (serial): callback not reached (%s)\n",
+                alea_error_string(serial.error));
     ASSERT_EQ(serial.error, ALEA_OK);
     ref.replay = true;
-    ASSERT_EQ(alea_rr_with_tracks(sys, &problem, &sphere, NULL, model, compare_tracks, &ref), ALEA_OK);
+    ref.callback_reached = false;
+    const alea_error_t replay_error = alea_rr_with_tracks(sys, &problem, &sphere, NULL, model,
+                                                        compare_tracks, &ref);
+    if (replay_error != ALEA_OK && !ref.callback_reached)
+        fprintf(stderr, "compare_tracks (replay): callback not reached (%s)\n",
+                alea_error_string(replay_error));
+    ASSERT_EQ(replay_error, ALEA_OK);
     free(ref.segments);
     free(ref.offsets);
     free(origins);

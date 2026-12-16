@@ -6,6 +6,7 @@
 #include "alea.h"
 #include "util/alea_parallel.h"
 
+#include <float.h>
 #include <string.h>
 
 #if !defined(_WIN32)
@@ -55,6 +56,76 @@ TEST(runtime_reuses_bounded_executor) {
     ASSERT_EQ(alea_parallel_set_threads(2),
               alea_parallel_enabled() ? -1 : 0);
 }
+
+#if defined(__MINGW32__) && (defined(__i386__) || defined(__x86_64__)) && \
+    LDBL_MANT_DIG == 64 && !defined(TINYPAR_NO_THREADS)
+enum { X87_PRECISION_MASK = 0x0300, X87_ROUNDING_MASK = 0x0c00 };
+
+static unsigned short read_x87_control_word(void) {
+    unsigned short word;
+    __asm__ __volatile__("fnstcw %0" : "=m"(word) : : "memory");
+    return word;
+}
+
+static void write_x87_control_word(unsigned short word) {
+    __asm__ __volatile__("fldcw %0" : : "m"(word) : "memory");
+}
+
+typedef struct {
+    unsigned short worker_word;
+    int fail_worker;
+} x87_check_t;
+
+static int record_x87_control_word(void* opaque, size_t worker, size_t begin, size_t end) {
+    (void)begin;
+    (void)end;
+    x87_check_t* check = opaque;
+    if (worker == 0) return 0;
+    check->worker_word = read_x87_control_word();
+    return check->fail_worker;
+}
+
+TEST(runtime_propagates_caller_x87_precision) {
+    /* A filtered run needs a team too. Leave an existing executor in place. */
+    (void)alea_parallel_set_threads(2);
+    if (alea_parallel_max_workers() < 2) SKIP("two workers required");
+
+    const unsigned short original = read_x87_control_word();
+    /* 53-bit/nearest, 64-bit/downward, 64-bit/nearest after the failed job. */
+    const unsigned short controls[] = {0x0200, 0x0700, 0x0300};
+    unsigned short worker_other_bits = 0;
+    for (size_t i = 0; i < sizeof(controls)/sizeof(*controls); ++i) {
+        const unsigned short caller_word = (original & ~(X87_PRECISION_MASK | X87_ROUNDING_MASK)) |
+                                           controls[i];
+        x87_check_t reused = {.fail_worker = i == 1};
+        x87_check_t independent = {.fail_worker = reused.fail_worker};
+        size_t workers = 0;
+
+        write_x87_control_word(caller_word);
+        const alea_parallel_status_t reused_status = alea_parallel_for(
+            2, 1, 2, ALEA_PARALLEL_STATIC_BLOCK, record_x87_control_word, &reused, &workers);
+        const unsigned short after_reused = read_x87_control_word();
+
+        write_x87_control_word(caller_word);
+        const alea_parallel_status_t independent_status = alea_parallel_for_independent(
+            2, 1, record_x87_control_word, &independent);
+        const unsigned short after_independent = read_x87_control_word();
+        write_x87_control_word(original);
+
+        const alea_parallel_status_t expected = reused.fail_worker
+            ? ALEA_PARALLEL_CALLBACK_FAILED : ALEA_PARALLEL_OK;
+        ASSERT_EQ(workers, 2);
+        ASSERT_EQ(reused_status, expected);
+        ASSERT_EQ(independent_status, expected);
+        ASSERT_EQ(after_reused, caller_word);
+        ASSERT_EQ(after_independent, caller_word);
+        ASSERT_EQ(reused.worker_word & X87_PRECISION_MASK, caller_word & X87_PRECISION_MASK);
+        ASSERT_EQ(independent.worker_word & X87_PRECISION_MASK, caller_word & X87_PRECISION_MASK);
+        if (i == 0) worker_other_bits = reused.worker_word & ~X87_PRECISION_MASK;
+        ASSERT_EQ(reused.worker_word & ~X87_PRECISION_MASK, worker_other_bits);
+    }
+}
+#endif
 
 typedef struct nested_context {
     unsigned char visits[4][17];

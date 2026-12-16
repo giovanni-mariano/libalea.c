@@ -1642,3 +1642,26 @@ For the Gaussian source in notebook 05, the area and volume folds agree
 for all four channels. The same check passed for uniform emission density
 in the 13 direct calculations of D037. The original matrix, cross-talk
 and total rates are unchanged.
+
+## D026c.1 follow-up — Preserve Random Ray replay on MinGW
+
+2026-12-16 · Windows worker precision
+
+The x86 MinGW build uses x87 arithmetic for extended-precision mesh
+intersections. A UCRT probe under Wine measured a 64-bit significand on
+the calling thread and a 53-bit significand on a new worker. With four
+threads, the original runtime first diverged at ray 4096. The segment
+length differed by two units in the last place.
+
+For threaded MinGW builds with 64-bit long double significands, copy
+the calling thread's x87 precision bits for each worker callback and
+restore the worker's previous precision on return. Leave the other
+control bits alone. This applies to both pooled and independent workers.
+
+Keep the serial-to-parallel replay comparison bitwise exact. The separate
+full-diameter reference can round a grazing sphere exit differently from
+a chord-limited trace. For that comparison alone, allow the final segment
+a length error of max(32 ε R, 2 ε R / μ), capped at the existing coverage
+threshold of 1e-10 R. Here ε is double precision machine epsilon, R is
+the sphere radius and μ is chord length divided by 2R. Interior segments
+retain their original tolerance. The production coverage check is unchanged.

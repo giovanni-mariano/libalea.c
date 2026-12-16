@@ -8,12 +8,50 @@
 #include "util/alea_atomic.h"
 
 #include <errno.h>
+#include <float.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
 
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
 #include <pthread.h>
+#endif
+
+#if defined(__MINGW32__) && (defined(__i386__) || defined(__x86_64__)) && \
+    LDBL_MANT_DIG == 64 && !defined(TINYPAR_NO_THREADS)
+#define ALEA_PROPAGATE_X87_PRECISION
+
+enum { X87_PRECISION_MASK = 0x0300 };
+
+typedef struct {
+    alea_parallel_range_fn callback;
+    void* context;
+    unsigned short precision;
+} x87_callback_t;
+
+static unsigned short x87_control_word(void) {
+    unsigned short word;
+    __asm__ __volatile__("fnstcw %0" : "=m"(word) : : "memory");
+    return word;
+}
+
+static void set_x87_precision(unsigned short word, unsigned short precision) {
+    const unsigned short updated = (word & ~X87_PRECISION_MASK) | precision;
+    if (updated != word) __asm__ __volatile__("fldcw %0" : : "m"(updated) : "memory");
+}
+
+static int call_with_x87_precision(void* opaque, size_t worker, size_t begin, size_t end) {
+    const x87_callback_t* call = opaque;
+    if (worker == 0) return call->callback(call->context, worker, begin, end);
+
+    /* MinGW long double arithmetic uses x87, whose precision can differ on
+     * CRT-created threads. Keep each worker's rounding mode and masks. */
+    const unsigned short prior = x87_control_word();
+    set_x87_precision(prior, call->precision);
+    const int result = call->callback(call->context, worker, begin, end);
+    set_x87_precision(x87_control_word(), prior & X87_PRECISION_MASK);
+    return result;
+}
 #endif
 
 static atomic_flag g_executor_lock = ATOMIC_FLAG_INIT;
@@ -233,6 +271,14 @@ alea_parallel_status_t alea_parallel_for(
     if (out_actual_workers) *out_actual_workers = workers;
 
     config.max_workers = max_workers;
+#ifdef ALEA_PROPAGATE_X87_PRECISION
+    x87_callback_t x87_call;
+    if (workers > 1) {
+        x87_call = (x87_callback_t){callback, context, x87_control_word() & X87_PRECISION_MASK};
+        callback = call_with_x87_precision;
+        context = &x87_call;
+    }
+#endif
     tinypar_status_t status = tinypar_executor_parallel_for(
         executor, &config, callback, context);
     return map_status(status);
@@ -246,6 +292,14 @@ alea_parallel_status_t alea_parallel_for_independent(size_t item_count, size_t g
         .max_workers = alea_parallel_effective_workers(item_count, grain_size, 0),
         .schedule = TINYPAR_SCHEDULE_DYNAMIC
     };
+#ifdef ALEA_PROPAGATE_X87_PRECISION
+    x87_callback_t x87_call;
+    if (config.max_workers > 1 && callback) {
+        x87_call = (x87_callback_t){callback, context, x87_control_word() & X87_PRECISION_MASK};
+        callback = call_with_x87_precision;
+        context = &x87_call;
+    }
+#endif
     return map_status(tinypar_parallel_for(&config, callback, context));
 }
 
