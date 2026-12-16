@@ -17,19 +17,16 @@ alea_error_t alea_rr_update_estimate(alea_rr_estimate_t* estimate, size_t n, dou
         return ALEA_OK;
     }
 
-    long double mean = estimate->mean;
-    long double error = estimate->standard_error;
-    long double value = sample;
-    if (!isfinite(mean) || !isfinite(error)) return ALEA_ERR_OVERFLOW;
-    if (error < 0.0L) return ALEA_ERR_INVALID_ARG;
+    if (!isfinite(estimate->mean) || !isfinite(estimate->standard_error))
+        return ALEA_ERR_OVERFLOW;
+    if (estimate->standard_error < 0.0) return ALEA_ERR_INVALID_ARG;
 
-    /* Keep subnormal differences and error terms through both updates, even
-     * on platforms where long double has the same range as double. */
-    const long double scale = fmaxl(fabsl(mean), fmaxl(fabsl(value), error)) <= 1.0L
+    /* Scale the mean update independently so a large prior standard error
+     * cannot cause the change in a subnormal mean to round prematurely. */
+    const long double scale = fmax(fabs(estimate->mean), fabs(sample)) <= 1.0
         ? 0x1p128L : 1.0L;
-    mean *= scale;
-    value *= scale;
-    error *= scale;
+    long double mean = estimate->mean * scale;
+    const long double value = sample * scale;
 
     const long double count = n;
     long double change;
@@ -41,7 +38,16 @@ alea_error_t alea_rr_update_estimate(alea_rr_estimate_t* estimate, size_t n, dou
         change = (value - mean) / count;
     }
     mean = (mean + change) / scale;
-    error = hypotl(sqrtl((long double)(n - 2) / count) * error, change) / scale;
+
+    /* Combine small terms before converting back to sample units. Normalize
+     * the norm before squaring so both large and tiny errors stay in range. */
+    const long double error_scale = estimate->standard_error <= 1.0 ? scale : 1.0L;
+    const long double previous = sqrtl((long double)(n - 2) / count) *
+        (estimate->standard_error * error_scale);
+    const long double increment = fabsl(change) * (error_scale / scale);
+    const long double larger = fmaxl(previous, increment);
+    const long double ratio = larger > 0.0L ? fminl(previous, increment) / larger : 0.0L;
+    const long double error = (larger * sqrtl(1.0L + ratio * ratio)) / error_scale;
     if (!isfinite(mean) || fabsl(mean) > DBL_MAX ||
         !isfinite(error) || error > DBL_MAX) return ALEA_ERR_OVERFLOW;
 

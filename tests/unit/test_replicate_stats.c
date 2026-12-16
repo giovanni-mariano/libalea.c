@@ -53,6 +53,28 @@ TEST(replicate_estimate_tiny_and_extreme) {
     ASSERT(estimate.mean == smallest && estimate.standard_error == 2.0 * smallest);
 }
 
+TEST(replicate_estimate_norm_across_binary64_range) {
+    const int exponents[] = {-1000, -700, -664, -650, -644, 600, 1000};
+    for (size_t i = 0; i < sizeof(exponents) / sizeof(exponents[0]); ++i) {
+        const double magnitude = ldexp(1.0, exponents[i]);
+        alea_rr_estimate_t estimate;
+        ASSERT_EQ(alea_rr_update_estimate(&estimate, 1, -magnitude), ALEA_OK);
+        ASSERT_EQ(alea_rr_update_estimate(&estimate, 2, magnitude), ALEA_OK);
+        ASSERT_EQ(alea_rr_update_estimate(&estimate, 3, magnitude), ALEA_OK);
+        ASSERT_NEAR(estimate.mean / magnitude, 1.0 / 3.0, DBL_EPSILON);
+        ASSERT_NEAR(estimate.standard_error / magnitude, 2.0 / 3.0, DBL_EPSILON);
+    }
+}
+
+TEST(replicate_estimate_subnormal_mean_with_large_standard_error) {
+    const double smallest = nextafter(0.0, 1.0);
+    alea_rr_estimate_t estimate = {3.0 * smallest, DBL_MAX};
+    ASSERT_EQ(alea_rr_update_estimate(&estimate, 4, smallest), ALEA_OK);
+    /* The mean is 2.5 units of the smallest subnormal and rounds to even. */
+    ASSERT(estimate.mean == 2.0 * smallest);
+    ASSERT_NEAR(estimate.standard_error / DBL_MAX, sqrt(0.5), DBL_EPSILON);
+}
+
 TEST(replicate_estimate_rejects_invalid_input) {
     alea_rr_estimate_t estimate = {4.0, 2.0};
     ASSERT_EQ(alea_rr_update_estimate(NULL, 1, 0.0), ALEA_ERR_NULL_ARG);
@@ -60,6 +82,23 @@ TEST(replicate_estimate_rejects_invalid_input) {
     ASSERT_EQ(alea_rr_update_estimate(&estimate, 1, NAN), ALEA_ERR_OVERFLOW);
     ASSERT_EQ(alea_rr_update_estimate(&estimate, 3, INFINITY), ALEA_ERR_OVERFLOW);
     ASSERT(estimate.mean == 4.0 && estimate.standard_error == 2.0);
+}
+
+TEST(replicate_estimate_rejects_corrupted_state_atomically) {
+    const struct {
+        alea_rr_estimate_t initial;
+        alea_error_t expected;
+    } cases[] = {
+        {{INFINITY, 2.0}, ALEA_ERR_OVERFLOW},
+        {{4.0, INFINITY}, ALEA_ERR_OVERFLOW},
+        {{4.0, -2.0}, ALEA_ERR_INVALID_ARG},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        alea_rr_estimate_t estimate = cases[i].initial;
+        ASSERT_EQ(alea_rr_update_estimate(&estimate, 3, 8.0), cases[i].expected);
+        ASSERT(estimate.mean == cases[i].initial.mean);
+        ASSERT(estimate.standard_error == cases[i].initial.standard_error);
+    }
 }
 
 TEST(replicate_profile_preserves_correlations) {

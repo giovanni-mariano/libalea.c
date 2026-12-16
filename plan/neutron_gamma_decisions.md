@@ -619,6 +619,13 @@ Use absolute errors for small signals. Exceeding an iteration limit, missing
 a region or interrupting a solve invalidates the series. Do not select only
 the seeds that converge.
 
+2026-12-16 · Scale the mean update independently of the previous standard
+error. Combine the two standard error terms by dividing the smaller magnitude
+by the larger before squaring, with a separate zero case. This keeps the
+result in sample units even when Memcheck evaluates `long double` operations
+with binary64 range. For samples −a, a, a the [regression tests](../tests/unit/test_replicate_stats.c)
+check the mean a/3 and standard error 2a/3 up to `DBL_MAX`.
+
 [Integration tests](../tests/integration/test_detector_replicates.c) compare
 the estimates with two-pass statistics from eight individual calls, including
 seed wraparound. They check a second profile against separate forward solves,
