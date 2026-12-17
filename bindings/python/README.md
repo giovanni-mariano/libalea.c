@@ -363,6 +363,50 @@ with the collected records and the full expected seed list. Aggregation
 joins records by order, chord count and seed, regardless of completion
 order.
 
+#### D039d.2 Higher neutron orders
+
+~~~sh
+python3 examples/python/camera_neutron_order.py plan/d039d/p7.json \
+    plan/d039d/neutron_p11.json build/d039d-neutron-order \
+    --rays 16384 32768 --sets 8 --seed 9401
+~~~
+
+The script runs P7, P9 and P11 on the same seeds and scores the three
+D039d neutron bins in each view. Neutron totals and excess come from the
+P7 master. The extension adds four neutron transfer planes, 8 through 11,
+for the panel and collimator in that order. The coupled solver uses one
+inert photon group with zero production and response. Its reported
+iteration count includes the inert stage. Scattered rates are the forward
+totals minus the folded direct Green rates.
+
+The extension's SHA-256 must match the raw bytes of the P7 master. Git
+uses LF line endings for both saved packages. To create an extension
+from full P11 generator output on the `low16` grid with four draws and
+1024 source neutron draws, use the helper below. It checks that truncating
+all three transfer blocks through P7 reproduces the master exactly.
+
+~~~python
+import json
+import runpy
+from pathlib import Path
+
+study = runpy.run_path("examples/python/camera_neutron_order.py")
+master_bytes = Path("plan/d039d/p7.json").read_bytes()
+full_p11 = json.loads(Path("build/full_p11.json").read_bytes())
+extension = study["make_extension"](master_bytes, full_p11)
+Path("build/neutron_p11.json").write_bytes((json.dumps(extension) + "\n").encode("utf-8"))
+~~~
+
+For parallel studies, call
+`run_case(master_bytes, extension, order=11, ray_count=32768, seed=9401)`
+in each worker. Pass the JSON-serializable records to
+`aggregate(attempts, ray_counts=(16384, 32768), seeds=range(9401, 9409))`.
+The summary reports P7 minus P9 and P9 minus P11 within each seed and chord
+count. It also compares each lower chord count with the largest at fixed
+order. A missing or failed pair makes the corresponding mean and standard
+error `null`. The CLI preserves individual attempts in `attempts.jsonl` and
+signed channel rates in `rates.csv` alongside `summary.json`.
+
 ### Camera sampling study
 
 The [D039a study](../../examples/python/camera_convergence.py) measures

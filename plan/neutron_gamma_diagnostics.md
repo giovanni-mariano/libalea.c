@@ -326,8 +326,12 @@ Use common group data to isolate transport error. Then proceed in this order.
 25. D039d.1 checks [P5 and P7 stability](../examples/python/camera_stability.py)
     over eight seeds at 8192, 16384 and 32768 chords. All 48 forward
     solves converged. The [peak difference](d039d/stability/stability.png)
-    persists at 32768 chords. Next vary the angular order of each
-    transfer block separately.
+    persists at 32768 chords.
+26. D039d.2 extends [neutron transfer to P11](../examples/python/camera_neutron_order.py).
+    The [scattered peak](d039d/neutron/peak.png) changes by less than
+    0.5% from P9 to P11 in this sweep. Use P9 for exploratory neutron
+    comparisons and check P11. Next isolate the effects of each transfer
+    block on the gamma response.
 
 The continuous-energy comparison remains necessary to quantify errors from
 the energy groups and reaction data. Full-machine geometry support and

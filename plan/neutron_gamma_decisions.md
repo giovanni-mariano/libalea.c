@@ -2456,3 +2456,110 @@ orders one at a time to separate their contributions. Retain the independent ang
 selecting a reference order. These comparisons do not account for
 material sampling uncertainty or validate the rates against a
 continuous-energy calculation.
+
+## D039d.2 Extend neutron scattering to P9 and P11
+
+2026-12-17 · Phase 6 · Follows D039d.1
+
+Check the scattered D–T peak at higher neutron orders before varying
+the photon transfer blocks. Use the same 24 neutron groups, 14.1 MeV
+source at 10⁶ neutrons/s, two views, six neutron channels, aperture
+quadrature and material sampling settings as D039d.1. Pair seeds
+9401–9408 at 16384 and 32768 chords. Hold the tolerance at 10⁻¹³ and
+allow up to 500 iterations per stage. Preserve signed scattered rates
+and omit paired estimates affected by a failed solve.
+
+The coupled API requires a photon group. Use a single inert photon
+group with zero photon source, production, transfer and response.
+Neutrons cannot be produced by photons in this model. All 96 P7
+neutron totals reproduced the earlier coupled runs exactly in the
+local build. The iteration counts include the inert stage and should
+only be compared within this sweep.
+
+### Angular check in tungsten
+
+The [D039d source-row check](d039d/tungsten.csv) gives the following
+signed integrals for W-184, with outgoing neutron energies above
+14 MeV. The elastic ACE data and the bounds on nonelastic production
+give an estimated forward fraction of 87.64–87.85% for μ > 0.9.
+
+| Order | Forward integral | Integrated magnitude of negative lobes |
+| --- | ---: | ---: |
+| P7 | 96.58% | 46.83% |
+| P9 | 94.53% | 33.22% |
+| P11 | 89.69% | 14.77% |
+
+P11 moves closer to the cone estimate. Negative lobes remain substantial,
+so the reconstructed density still cannot serve as a probability law.
+A cone integral for one material and one incident group cannot establish
+the accuracy of a camera rate.
+
+### Data and replay
+
+The [extension](d039d/neutron_p11.json) contains only neutron moment
+planes 8–11 in cm⁻¹, in panel then collimator order, with the SHA-256
+of the [P7 master](d039d/p7.json). The local generation ran the
+neutron and photon production routines separately for each material.
+Reassembling the full P11 package and truncating all three transfer
+blocks reproduced the P7 master exactly, including metadata. The
+tungsten moments summed above 14 MeV matched the independent single-row
+calculation through P11 within relative tolerance 10⁻¹² and absolute
+tolerance 10⁻¹⁵ cm⁻¹.
+
+To regenerate the full package with the standard generator, use the
+same Lib80x and EPRDATA14 files as D039d. Then follow the
+[extension instructions](../bindings/python/README.md#d039d2-higher-neutron-orders).
+
+```sh
+make -C tests/nucdata camera_material
+tests/nucdata/camera_material "$data_root" 11 4 low16 1024 > build/full_p11.json
+python3 tests/nucdata/check_camera_material.py build/full_p11.json --grid low16 --source-samples 1024
+```
+
+Replay the transport comparison directly from the saved inputs with
+
+```sh
+ALEA_NUM_THREADS=1 python3 examples/python/camera_neutron_order.py plan/d039d/p7.json \
+    plan/d039d/neutron_p11.json build/d039d-neutron-order --rays 16384 32768 --sets 8 --seed 9401
+```
+
+### Detector response
+
+All 48 forward solves converged. Each [saved neutron rate](d039d/neutron/rates.csv)
+comes from a parallel verification run with explicit energy masks and
+the direct term from D039d.1. In every view the three bins summed to
+a separate broadband neutron tally within 10⁻¹¹ relative plus 10⁻¹²
+counts/s absolute tolerance. The example independently folded the
+direct term for seed 9401 at 16384 chords, reproducing all 18 rates
+and the three iteration counts. The [comparison summary](d039d/neutron/summary.json)
+uses the example's aggregation routine. All paired estimates and
+standard errors were cross-checked from the eight seed differences.
+
+![Scattered D–T peak for P7, P9 and P11](d039d/neutron/peak.png)
+
+Mean scattered 14–14.2 MeV rates in counts/s follow. Differences include
+one paired standard error. Each total rate also includes 30.9730 direct
+counts/s.
+
+| Chords | View | P7 | P9 | P11 | P7 − P9 | P9 − P11 |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 16384 | Upper | 1.9615 | 1.9410 | 1.9373 | 0.0205 ± 0.0109 | 0.0036 ± 0.0048 |
+| 16384 | Lower | 1.7767 | 1.7656 | 1.7596 | 0.0111 ± 0.0099 | 0.0060 ± 0.0042 |
+| 32768 | Upper | 1.8919 | 1.8787 | 1.8763 | 0.0132 ± 0.0074 | 0.0024 ± 0.0034 |
+| 32768 | Lower | 1.8570 | 1.8455 | 1.8376 | 0.0115 ± 0.0099 | 0.0079 ± 0.0032 |
+
+At 32768 chords, seven seeds took 27 iterations at every order.
+Seed 9408 took 42, 66 and 109 iterations for P7, P9 and P11. Its P11
+residual decreased from 3.75 × 10⁻⁵ at neutron iteration 11 to
+6.41 × 10⁻⁷ at iteration 31 in a separate trace. The production solve
+reached 8.19 × 10⁻¹⁴. More chords do not guarantee faster convergence
+for each seed.
+
+**Decision.** Use P9 for exploratory neutron peak comparisons on this
+camera, with P11 as a refinement check. Moving from P9 to P11 changed
+the mean peak by 0.13% and 0.43% at 32768 chords. The lower-view shift
+is about 2.5 paired standard errors. Absolute P11 rates still have
+sampling standard errors of 3.9% and 5.4%. Neither a universal angular
+order nor subpercent absolute accuracy follows from this comparison.
+Keep photon orders separate. Next isolate neutron transfer, prompt
+production and photon scattering effects on the gamma channels.

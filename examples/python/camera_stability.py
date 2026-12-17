@@ -44,8 +44,13 @@ def run_case(master, *, order, ray_count, seed):
     data = ANGULAR["truncate_materials"](master, order)
     system, base = runpy.run_path(str(HERE / "03_random_ray_camera.py"))["camera"]()
     config = ANGULAR["camera_config"](base, data, ray_count, COSINE_BINS, DIRECTION_AZIMUTHS, MAX_ITERATIONS)
-    config["mode"] = "forward"
-    config["options"]["seed"] = seed
+    return solve_forward(system, config, seed=seed, channels=CHANNELS, started=start)
+
+
+def solve_forward(system, config, *, seed, channels, started):
+    """Score one forward case and keep explicit nonconvergence in its attempt."""
+    config = dict(config, mode="forward", options=dict(config["options"], seed=seed))
+    order, ray_count = config["order"], config["options"]["ray_count"]
     volumes = np.stack([detector["volumes"] for detector in config["detectors"]])
     direct_green = pyalea.direct_green(system, config)
     direct = (direct_green * volumes[:, :, None] * config["source"]).sum(axis=(1, 2))
@@ -82,7 +87,7 @@ def run_case(master, *, order, ray_count, seed):
         else:
             error = f"detector_response forward solve did not converge after {iterations} iterations"
 
-    scattered = forward - direct if converged else [None]*len(CHANNELS)
+    scattered = forward - direct if converged else [None]*len(channels)
     if converged and not np.isfinite(scattered).all():
         raise RuntimeError(f"P{order}, {ray_count} chords, seed {seed}: nonfinite scattered rates")
     rates = [
@@ -90,14 +95,14 @@ def run_case(master, *, order, ray_count, seed):
              direct_counts_per_s=float(direct[i]),
              scattered_counts_per_s=float(scattered[i]) if converged else None,
              total_counts_per_s=float(forward[i]) if converged else None)
-        for i, (view, species, low, high) in enumerate(CHANNELS)
+        for i, (view, species, low, high) in enumerate(channels)
     ]
     return dict(order=order, ray_count=ray_count, seed=seed, converged=converged,
                 iterations=iterations, residual=residual, error=error,
-                elapsed_seconds=perf_counter() - start, rates=rates)
+                elapsed_seconds=perf_counter() - started, rates=rates)
 
 
-def paired_comparison(by_case, seeds, case, reference):
+def paired_comparison(by_case, seeds, case, reference, channels=CHANNELS):
     missing_seeds, failed_seeds, differences = [], [], []
     for seed in seeds:
         left, right = (by_case.get((*key, seed)) for key in (case, reference))
@@ -108,9 +113,9 @@ def paired_comparison(by_case, seeds, case, reference):
         elif left["converged"] and right["converged"]:
             differences.append(left["scattered"] - right["scattered"])
     complete = not missing_seeds and not failed_seeds
-    mean = np.mean(differences, axis=0) if complete else [None]*len(CHANNELS)
+    mean = np.mean(differences, axis=0) if complete else [None]*len(channels)
     error = (np.std(differences, ddof=1, axis=0) / np.sqrt(len(seeds))
-             if complete and len(seeds) > 1 else [None]*len(CHANNELS))
+             if complete and len(seeds) > 1 else [None]*len(channels))
     return dict(
         order=case[0], ray_count=case[1], reference_order=reference[0], reference_ray_count=reference[1],
         expected_pairs=len(seeds), successful_pairs=len(differences),
@@ -119,13 +124,21 @@ def paired_comparison(by_case, seeds, case, reference):
             dict(view=view, species=species, low_mev=low, high_mev=high,
                  mean_difference_counts_per_s=None if value is None else float(value),
                  standard_error_counts_per_s=None if se is None else float(se))
-            for (view, species, low, high), value, se in zip(CHANNELS, mean, error)
+            for (view, species, low, high), value, se in zip(channels, mean, error)
         ],
     )
 
 
 def aggregate(attempts, *, ray_counts, seeds):
     """Join attempts by order, chord count and seed and summarize scattered differences."""
+    summary = aggregate_cases(attempts, ray_counts=ray_counts, seeds=seeds, orders=ORDERS,
+                              channels=CHANNELS, order_pairs=((5, 7),))
+    summary["paired_order_difference"] = "P5 minus P7 at the same chord count"
+    return summary
+
+
+def aggregate_cases(attempts, *, ray_counts, seeds, orders, channels, order_pairs):
+    """Summarize same-seed order and chord-count pairs for a set of channels."""
     ray_counts = tuple(ray_counts)
     seeds = tuple(seeds)
     if (not ray_counts or len(set(ray_counts)) != len(ray_counts)
@@ -134,7 +147,7 @@ def aggregate(attempts, *, ray_counts, seeds):
     if (not seeds or len(set(seeds)) != len(seeds)
             or any(type(seed) is not int or not 0 <= seed <= D039C["SEED_MASK"] for seed in seeds)):
         raise ValueError("seeds must contain distinct unsigned 64-bit integers")
-    expected = {(order, ray_count, seed) for order in ORDERS for ray_count in ray_counts for seed in seeds}
+    expected = {(order, ray_count, seed) for order in orders for ray_count in ray_counts for seed in seeds}
     by_case = {}
     for attempt in attempts:
         key = (attempt["order"], attempt["ray_count"], attempt["seed"])
@@ -142,7 +155,7 @@ def aggregate(attempts, *, ray_counts, seeds):
             raise ValueError(f"unexpected or duplicate attempt {key}")
         rates = attempt["rates"]
         labels = tuple((row["view"], row["species"], row["low_mev"], row["high_mev"]) for row in rates)
-        if labels != CHANNELS:
+        if labels != channels:
             raise ValueError(f"unexpected rate channels for attempt {key}")
         scattered = None
         if attempt["converged"]:
@@ -153,19 +166,38 @@ def aggregate(attempts, *, ray_counts, seeds):
 
     largest = max(ray_counts)
     return dict(
-        orders=list(ORDERS), ray_counts=list(ray_counts), seeds=list(seeds),
+        orders=list(orders), ray_counts=list(ray_counts), seeds=list(seeds),
         expected_attempts=len(expected), recorded_attempts=len(by_case),
         failed_attempts=sum(not attempt["converged"] for attempt in by_case.values()),
         mode="forward", max_iterations=MAX_ITERATIONS, tolerance=1e-13,
         cosine_bins=COSINE_BINS, direction_azimuths=DIRECTION_AZIMUTHS,
-        paired_order_difference="P5 minus P7 at the same chord count",
-        paired_orders=[paired_comparison(by_case, seeds, (5, count), (7, count)) for count in ray_counts],
+        paired_orders=[
+            paired_comparison(by_case, seeds, (left, count), (right, count), channels)
+            for count in ray_counts for left, right in order_pairs
+        ],
         paired_ray_difference="chord count minus largest chord count at the same order",
         paired_ray_counts=[
-            paired_comparison(by_case, seeds, (order, count), (order, largest))
-            for order in ORDERS for count in ray_counts if count != largest
+            paired_comparison(by_case, seeds, (order, count), (order, largest), channels)
+            for order in orders for count in ray_counts if count != largest
         ],
     )
+
+
+def write_attempts(cases, attempts_path, rates_path):
+    """Write each attempt as it completes and return the collected records."""
+    attempts = []
+    with attempts_path.open("w", encoding="utf-8") as log, rates_path.open(
+            "w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=RATE_FIELDS)
+        writer.writeheader()
+        for attempt in cases:
+            attempts.append(attempt)
+            log.write(json.dumps(attempt, allow_nan=False) + "\n")
+            log.flush()
+            fields = {key: attempt[key] for key in RATE_FIELDS[:6]}
+            writer.writerows(dict(fields, **row) for row in attempt["rates"])
+            stream.flush()
+    return attempts
 
 
 def main():
@@ -192,22 +224,10 @@ def main():
         ANGULAR["validate_master"](master)
         seeds = [(args.seed + i) & D039C["SEED_MASK"] for i in range(args.sets)]
         args.directory.mkdir(parents=True, exist_ok=True)
-        attempts = []
         start = perf_counter()
-        with attempts_path.open("w", encoding="utf-8") as log, rates_path.open(
-                "w", newline="", encoding="utf-8") as stream:
-            writer = csv.DictWriter(stream, fieldnames=RATE_FIELDS)
-            writer.writeheader()
-            for ray_count in args.rays:
-                for order in ORDERS:
-                    for seed in seeds:
-                        attempt = run_case(master, order=order, ray_count=ray_count, seed=seed)
-                        attempts.append(attempt)
-                        log.write(json.dumps(attempt, allow_nan=False) + "\n")
-                        log.flush()
-                        fields = {key: attempt[key] for key in RATE_FIELDS[:6]}
-                        writer.writerows(dict(fields, **row) for row in attempt["rates"])
-                        stream.flush()
+        cases = (run_case(master, order=order, ray_count=ray_count, seed=seed)
+                 for ray_count in args.rays for order in ORDERS for seed in seeds)
+        attempts = write_attempts(cases, attempts_path, rates_path)
         summary = aggregate(attempts, ray_counts=args.rays, seeds=seeds)
         summary.update(master_file=args.master.name, master_sha256=hashlib.sha256(raw).hexdigest(),
                        material_metadata=master["metadata"], elapsed_seconds=perf_counter() - start,
