@@ -2777,3 +2777,95 @@ repeat the selected comparisons at 32768 chords and check the P9
 reference against P11 photon scattering. A separate performance study
 would be needed before changing the solver to use different basis
 sizes for neutrons and photons.
+
+## D039d.5 Check the photon recommendations at 32768 chords
+
+2026-12-17 · Phase 6 · Follows D039d.4
+
+Retest photon P2 for broadband scoring and P4 for all eight channels
+against P9 and P11. Hold neutron transfer at P9 and prompt production
+at P0. Keep the same 24 neutron and 30 photon groups, two camera views,
+10⁶ isotropic 14.1 MeV source neutrons/s, unit efficiency, 16 × 32
+aperture directions, seeds 9401–9408, tolerance 10⁻¹³ and cap of 500
+iterations per stage. Double the chord count to 32768 per seed.
+
+Use the [P7 master](d039d/p7.json), the existing [neutron moments](d039d/neutron_p11.json)
+and the [photon extension through P11](d039d/photon_p11.json).
+The extension contains photon transfer degrees 8–11 in cm⁻¹ for the
+panel and collimator. Its first two planes match the D039d.4 photon
+extension exactly. The solver uses a common P9 basis for photon P2,
+P4 and P9. For photon P11 it uses a P11 basis with zero neutron
+coefficients above P9. Pad prompt transfer above degree zero in every
+case. None of these choices changes the P0 production budgets.
+
+For each candidate and reference, subtract the two count rates in
+counts/s within each seed. Use the same illustrative screen as D039d.4,
+dividing the absolute mean difference plus two paired standard errors
+by the mean reference rate. Take the maximum across the two broadband
+responses or across all eight channels. Check P2 and P4 directly
+against P11 as well as against P9, retaining the covariance across
+orders. These are checks of selected orders, not a new scan of all
+possible cutoffs.
+
+### Replay and basis check
+
+```sh
+ALEA_NUM_THREADS=1 python3 examples/python/camera_photon_order.py plan/d039d/p7.json \
+    plan/d039d/neutron_p11.json plan/d039d/photon_p11.json build/d039d-refine --refine
+```
+
+The [refinement mode](../examples/python/camera_photon_order.py)
+assembles both extensions. Its four material models matched the
+independently truncated full P11 package exactly. With seed 9402,
+padding P9 neutron and photon transfer with zeros to P11 left all eight
+gamma rates unchanged and took 55 iterations on either basis.
+
+The mean P11 broadband rates were 0.840149 and 0.805262 counts/s in
+the upper and lower views. Relative to P11, the P9 means shifted by
+−0.0231% and +0.0072% respectively. The largest P9 shift occurred
+in the upper 0.1–0.5 MeV band, −0.0816% with a paired standard error
+of 0.0377 percentage points. P11 took 52–134 iterations across the eight
+seeds, compared with 49–109 at P9. These counts include both species.
+
+### Results and decision
+
+All 32 solves converged. For the [256 channel scores](d039d/refine/rates.csv)
+the three gamma bands summed to the corresponding broadband rates
+within 2 × 10⁻¹⁴ counts/s. The neutron control agreed with the D039d.2
+P9 neutron band sum within 3.2 × 10⁻¹³ counts/s. Independent runs
+used the full P11 package, explicit group masks and an extra neutron
+tally. The example reproduced the gamma rates for seed 9402 at P4 and
+P11. All five [paired comparisons](d039d/refine/summary.json) were
+checked from the individual seed differences.
+
+![Photon refinement at 32768 chords](d039d/refine/refine.png)
+
+The table shows the largest absolute paired mean difference plus two
+standard errors, divided by the corresponding mean reference rate.
+
+| Candidate | Reference | Broadband only | All eight channels |
+| --- | --- | ---: | ---: |
+| P2 | P9 | 0.666% | 1.029% |
+| P2 | P11 | 0.679% | 1.085% |
+| P4 | P9 | 0.258% | 0.501% |
+| P4 | P11 | 0.279% | 0.580% |
+| P9 | P11 | 0.053% | 0.157% |
+
+**Decision.** Retain P2 for broadband-only comparisons and P4 for
+energy-resolved comparisons at the illustrative 1% target on this
+camera. The upper 0.1–0.5 MeV band rules out P2 under this criterion.
+For P4 relative to P11 the largest mean shift is −0.420% in the upper
+low-energy band. The lower low-energy band has a larger standard error
+and sets the 0.580% maximum after the allowance. P4 does not meet a
+0.5% target for all channels in this test. The checks quantify photon
+order sensitivity at fixed material data and geometry. Independent
+continuous-energy validation remains open.
+
+The next optimization can use these padded runs as regression cases.
+At P9 neutron and P4 photon order, the 24 neutron groups need 2400
+harmonic coefficients per region and the 30 photon groups need 750
+when prompt emission is isotropic. Packing these fields would reduce
+the count from 5400 to 3150 per region, or 41.7%. This is a storage
+estimate for the moment arrays alone. Any implementation must also
+preserve moments required by anisotropic prompt transfer in both
+forward and adjoint transport.

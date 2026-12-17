@@ -337,8 +337,12 @@ Use common group data to isolate transport error. Then proceed in this order.
 28. D039d.4 compares [photon orders P0–P9](d039d/photon/order.png)
     at fixed P9 neutron transfer and P0 prompt production. For the
     illustrative 1% target relative to photon P9, P2 meets the broadband
-    criterion and P4 covers all eight channels. Next check the selected
-    orders at 32768 chords and compare photon P9 with P11.
+    criterion and P4 covers all eight channels.
+29. D039d.5 confirms [P2 broadband and P4 energy-resolved scoring](d039d/refine/refine.png)
+    against photon P9 and P11 at 32768 chords for this camera. Next
+    investigate independent neutron and photon harmonic storage in D040.
+    Check mixed orders against padded forward and adjoint calculations
+    and measure memory and runtime separately.
 
 The continuous-energy comparison remains necessary to quantify errors from
 the energy groups and reaction data. Full-machine geometry support and

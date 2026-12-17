@@ -480,6 +480,38 @@ difference, standard error and relative shift null. A single complete
 pair leaves its standard error null. A zero or negative P9 mean leaves
 the relative shift null.
 
+#### D039d.5 Photon scattering refinement
+
+~~~sh
+python3 examples/python/camera_photon_order.py plan/d039d/p7.json \
+    plan/d039d/neutron_p11.json plan/d039d/photon_p11.json build/d039d-photon-refine \
+    --refine
+~~~
+
+Refinement defaults to 32768 chords per set and seeds 9401–9408. It
+keeps the D039d.4 channels, source, quadrature and iteration settings.
+Photon P2, P4 and P9 use the P9 solver basis. Photon P11 uses the P11
+basis with neutron planes 10–11 set to zero. Every case keeps neutron
+transfer at P9 and prompt production at P0.
+
+The photon extension carries the same raw master digest and stores
+four planes per material, covering degrees 8 through 11. Use
+`make_photon_extension(master_bytes, full_p11, refine=True)` to extract
+them from a verified full package. For parallel runs, pass `refine=True`
+to `run_case(...)` and `aggregate(...)`. Attempt and CSV records use
+`photon_order` for the scattering order and `order` for the solver basis.
+
+`summary.json` reports P2−P9, P4−P9, P2−P11, P4−P11 and P9−P11 in
+`paired_orders`. Each channel records the mean paired difference and
+sample standard error in counts/s, `candidate_mean_counts_per_s` and
+`reference_mean_counts_per_s`. The signed `relative_shift` divides the
+mean paired difference by the mean reference rate.
+`relative_difference_with_2se` divides the absolute mean difference
+plus twice the paired standard error by that same rate. Both measures
+are dimensionless. Missing or failed pairs leave the paired statistics
+null. A nonpositive reference rate leaves both relative fields null.
+With one complete pair, the standard error and the two-SE field are null.
+
 ### Camera sampling study
 
 The [D039a study](../../examples/python/camera_convergence.py) measures
