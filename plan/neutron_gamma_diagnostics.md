@@ -301,9 +301,16 @@ Use common group data to isolate transport error. Then proceed in this order.
 20. D039b varies the [incident interval and spectrum](tokamak_camera_windows.csv)
     around 14.1 MeV while retaining the D039a outgoing groups. Compare
     same-group transfer and [collided rates](tokamak_camera_window_rates.csv).
-    Next split the source group in the transport grid, regenerate all
-    affected neutron and prompt photon data, and compare energy-resolved
-    detector responses. Keep angular order fixed during grid refinement.
+21. D039c refines both incident and outgoing groups at P1. Regenerate
+    neutron, prompt photon and photoatomic data on three nested grids.
+    Compare the same 22 measured energy bins and their Green functions
+    using the [spectral camera](../examples/python/07_material_camera.py).
+    Keep the existing JSON and Green matrix formats. Revisit persistence
+    only when library size or access patterns justify a change.
+22. D039c.1 isolates the [0.3 MeV photon boundary](../examples/python/camera_photon_split.py)
+    with identical neutron data, four paired chord sets and three
+    photon material realizations. Check the panel and collimator
+    separately before choosing the next low-energy photon grid.
 
 The continuous-energy comparison remains necessary to quantify errors from
 the energy groups and reaction data. Full-machine geometry support and

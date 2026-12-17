@@ -12,7 +12,7 @@ libraries are absent. The pinned moderator fixtures are required by
 
 ## Camera materials
 
-The [D038 generator](camera_material.c) condenses neutron production,
+The [camera material generator](camera_material.c) condenses neutron production,
 prompt photon production and photoatomic transport for the two-view
 camera. To run transport directly, use the [processed P1 example](../../plan/tokamak_camera_materials.json)
 and the [PyAlea instructions](../../bindings/python/README.md#camera-with-evaluated-group-data).
@@ -33,8 +33,30 @@ tests/nucdata/camera_material "$data_root" 1 1 > build/camera-materials.json
 python3 examples/python/07_material_camera.py build/camera-materials.json build/material-camera
 ```
 
-The two optional integers are Legendre order (0–32) and positive draws
-per quadrature energy for sampled laws. The default is P1 with one draw.
+The generator accepts the following positional arguments.
+
+```text
+camera_material DATA_ROOT [order [samples [coarse|intermediate|fine [source_samples]]]]
+```
+
+`order` is the Legendre order (0–32). `samples` is the number of draws
+per quadrature energy for sampled laws (1–4294967295). The default is
+P1 with one draw on the D038 coarse grid. D039c adds two nested grids.
+Each grid uses flat weighting within every group and a 0.1 MeV lower cutoff.
+
+| Grid | Neutron groups | Photon groups | Zero-based 14.1 MeV source group | Source group bounds (MeV) |
+| --- | ---: | ---: | ---: | --- |
+| `coarse` | 5 | 6 | 0 | 14–14.2 |
+| `intermediate` | 12 | 8 | 1 | 14.05–14.15 |
+| `fine` | 24 | 16 | 3 | 14.075–14.125 |
+
+Supply `source_samples` after the grid name to change the draw count for
+neutron production in the source group. Its range is the same as
+`samples`. Prompt photon production, photoatomic transport and neutron
+production in the other incident groups use `samples`. The JSON records
+the derived index as `source_neutron_group` and the optional override as
+`source_neutron_samples`.
+
 The neutron library is ENDF/B-VIII.0 Lib80x at room temperature. The
 elemental photon tables are EPRDATA14. The generator records ACE identifiers,
 temperatures, densities, group boundaries, spectra and sampling parameters
@@ -48,6 +70,15 @@ each species. They do not increase the attenuation cross section.
 
 Run `make -C tests/nucdata test-camera-material CAMERA_DATA_ROOT="$data_root"`
 to regenerate and check the default data independently of PyAlea.
+The package checker verifies transfer dimensions and budgets and compares
+attenuation averaged over the first D038 bin of each species against the
+independently integrated ACE totals. To generate and check the D039c fine
+package, run
+
+```sh
+tests/nucdata/camera_material "$data_root" 1 4 fine 1024 > build/camera-materials-fine.json
+python3 tests/nucdata/check_camera_material.py build/camera-materials-fine.json --grid fine --source-samples 1024
+```
 
 ## Camera neutron transfer sampling
 

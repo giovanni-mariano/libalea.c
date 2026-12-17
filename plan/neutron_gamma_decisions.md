@@ -1976,3 +1976,179 @@ The shifts include sampling noise and only probe two transfer rows.
 They give no bound on energy-resolved responses or full-grid errors.
 Keep the defaults unchanged. Next refine both incident and outgoing
 groups together and score the neutron spectrum at the detector.
+
+## D039c Refine coupled energy grids and preserve detector bins
+
+2026-12-17 · Phase 6 · Follows D039b
+
+Separate transport resolution from the detector response. Regenerate
+both materials from Lib80x and EPRDATA14 on each grid, including all
+neutron, prompt photon and photoatomic transfer blocks. Keep the D038
+geometry, P1 order, flat collapse weights, cutoffs and number densities.
+Inject 10⁶ isotropic monoenergetic neutrons/s at 14.1 MeV in the uniform
+torus. Assign the source by energy on each grid.
+
+| Grid | Neutron groups | Photon groups | Source index from zero | Source interval (MeV) |
+| --- | ---: | ---: | ---: | --- |
+| Coarse | 5 | 6 | 0 | 14–14.2 |
+| Intermediate | 12 | 8 | 1 | 14.05–14.15 |
+| Fine | 24 | 16 | 3 | 14.075–14.125 |
+
+The [generator](../tests/nucdata/camera_material.c) accepts an optional
+draw count for neutron production in the source group. Use 1024 draws
+per sampled law per energy node there for every isotope. Use four draws
+elsewhere, including the photon processing. Seeds follow D038. Changing
+the draw count for a given group preserves the other rows on that grid.
+Changing grids changes the quadrature panels and random streams. These
+runs include residual material sampling error.
+
+The [spectral camera](../bindings/python/README.md#d039c-spectral-camera)
+scores unit efficiency in each of the five D038 neutron bins and six D038
+photon bins per view. Every transport group contributes to exactly one
+bin in each view. Rates integrate over each bin in counts/s. Green rows
+retain the native source energy axis and the two active plasma regions.
+Use an iteration tolerance of 10⁻¹³ for weak channels. Keep the existing
+per-bin forward and adjoint agreement test on every chord set.
+
+Retain the JSON material package and the existing binary Green matrix
+format with JSON metadata. This work adds no library dependency. HDF5
+remains undecided.
+
+### Evaluated camera results
+
+The [coarse](d039c/coarse.json), [intermediate](d039c/intermediate.json)
+and [fine](d039c/fine.json) material packages allow replay without ACE
+files. For all three cases run the following from the repository root
+with the Python bindings and NumPy installed.
+
+```sh
+for grid in coarse intermediate fine
+do
+    ALEA_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 python3 examples/python/07_material_camera.py \
+        "plan/d039c/$grid.json" "build/d039c/$grid" --spectral \
+        --sets 2 --seed 9401 --ray-count 4096 --cosine-bins 16 --direction-azimuths 32
+done
+```
+
+The [per-seed results](d039c/spectra.csv) retain both scattered Green
+coefficients for the 14.1 MeV source in counts per emitted neutron.
+Multiply each by 500000 neutrons/s and sum over the two plasma halves
+to reproduce the collided rate. Add the direct column to compare with
+the forward calculation. Each row represents one energy bin and view.
+
+![Energy-resolved camera comparison](d039c/spectra.png)
+
+Mean collided rates in counts/s follow. The direct neutron rates per
+view were 30.97292, 30.97299 and 30.97302 counts/s. Only the 14–14.2 MeV
+neutron bin has direct counts. Use these numbers for comparisons within
+this run. The aperture quadrature differs from D039b.
+
+| Grid | Upper neutron | Lower neutron | Upper gamma | Lower gamma |
+| --- | ---: | ---: | ---: | ---: |
+| Coarse | 1.82704 | 1.51084 | 0.91247 | 0.75469 |
+| Intermediate | 1.82754 | 1.51154 | 0.89495 | 0.73899 |
+| Fine | 1.83697 | 1.51916 | 0.92793 | 0.76350 |
+
+The upper 10–14 MeV neutron rate falls from 0.17226 through 0.11056
+to 0.10642 counts/s. The lower view falls 36.4% on the first refinement
+and 4.2% on the second. Much of the change is offset by the top bin.
+The upper 0.1–0.5 MeV gamma rate rises from 0.07329 to 0.11509 counts/s
+on the second refinement alone. The corresponding scattered Green
+coefficients increase 57.6% and 56.4% for the lower and upper source
+halves. This step first splits the lowest photon interval at 0.3 MeV.
+
+### Checks and limits
+
+* Recombining each material's refined totals by interval width reproduced
+  all D038 neutron and photon totals within 1.6 × 10⁻¹⁴ relative.
+* All 132 spectral forward rates agreed with their adjoint folds within
+  1.4 × 10⁻¹³ counts/s. Sums over measured bins reproduced separate
+  broadband forward solves within 2.6 × 10⁻¹³ counts/s.
+* A preliminary D038 one-draw run at 8 × 12 directions gave a negative
+  upper 5–10 MeV neutron estimate on seed 9401. All 132 collided bin
+  rates above were positive. Both material sampling and quadrature
+  changed. The cause of the earlier estimate remains unresolved.
+
+| Grid | Material generation (s) | Spectral solve (s) | Peak solve process RSS (MiB) |
+| --- | ---: | ---: | ---: |
+| Coarse | 372 | 25.7 | 39.0 |
+| Intermediate | 402 | 44.4 | 39.3 |
+| Fine | 450 | 77.8 | 40.7 |
+
+Wall times include contention from concurrent runs on this machine.
+The two shared ray sets and one generated package per grid support a
+sensitivity check only. Energy convergence remains open. Next isolate
+the lowest photon split with fixed neutron data, repeat with independent
+material seeds and increase the number of paired ray sets. Keep the
+existing production defaults.
+
+## D039c.1 Isolate the 0.3 MeV photon boundary
+
+2026-12-17 · Phase 6 · Follows D039c
+
+Compare the fine 24-neutron, 16-photon package to a 24-neutron,
+15-photon package obtained by removing only the 0.3 MeV edge. Keep
+the unit detector response over 0.1–0.5 MeV. The incoming photon
+coefficients are averages with flat energy weights, so combine the
+two equal-width intervals with weights ½ and ½. Sum outgoing columns
+because they already integrate over energy. Apply both operations to
+each photon transfer moment and only the outgoing sum to the prompt
+matrix. Keep all neutron coefficients and total prompt yields fixed.
+
+Use [the paired comparison](../examples/python/camera_photon_split.py)
+on the [fine grid](d039c/fine.json) and two additional packages with
+prompt and photoatomic seeds [4202 and 4203](d039c/photon_split/fine-42.json)
+and [4302 and 4303](d039c/photon_split/fine-43.json). The original seeds
+were 4102 and 4103. Reprocessing the photon blocks changed photoatomic
+excess and transfer coefficients. The prompt matrices and yields were
+identical for these inputs. Use seeds 9401–9404 for transport, with
+4096 chords per set and the same 16 × 32 directions as D039c.
+
+### Material controls
+
+Independently keep both photon labels in the solver and mix the labels
+only in a selected material. Use the same incoming averages for both
+labels and divide each merged outgoing column equally between them.
+Summing the two detected rates with both materials treated this way
+reproduced the 15-group solve within 7 × 10⁻¹⁶ counts/s on the original
+fine package. With one material treated this way, the equal outgoing
+split is an artificial diagnostic control at the interface.
+
+![Low-energy split by material](d039c/photon_split/split.png)
+
+The [control results](d039c/photon_split/controls.csv) name the material
+where the bins were merged. The plot labels where they remain separate.
+The upper rate changes from 0.06824 to 0.10961 counts/s when only the
+collimator retains the split. Resolving both materials gives 0.10581.
+The tungsten total is 22.94 cm⁻¹ at 0.1–0.3 MeV and 3.92 cm⁻¹ at
+0.3–0.5 MeV. The steel surrogate values are 1.34 and 0.75 cm⁻¹.
+A single averaged coefficient masks this strong variation in tungsten.
+
+### Paired results
+
+The [per-seed rates](d039c/photon_split/paired.csv) give the following
+means in counts/s. Each difference is split minus merged. Its standard
+error uses the four paired differences at fixed material data. The same
+transport seeds recur across packages, so the twelve pairs per view
+cannot be treated as independent.
+
+| Photoatomic seed | View | Merged | Split | Difference ± SE | Increase |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 4103 | Upper | 0.06824 | 0.10581 | 0.03757 ± 0.00501 | 55.1% |
+| 4103 | Lower | 0.06647 | 0.10098 | 0.03451 ± 0.00212 | 51.9% |
+| 4203 | Upper | 0.06779 | 0.10471 | 0.03692 ± 0.00495 | 54.5% |
+| 4203 | Lower | 0.06602 | 0.09991 | 0.03389 ± 0.00208 | 51.3% |
+| 4303 | Upper | 0.06825 | 0.10530 | 0.03704 ± 0.00495 | 54.3% |
+| 4303 | Lower | 0.06647 | 0.10048 | 0.03401 ± 0.00210 | 51.2% |
+
+On the original two D039c ray sets, the split accounts for 99.8% of the
+intermediate-to-fine change in both views. This fraction divides the
+fine-minus-merged rate by the fine-minus-intermediate rate for the same
+two sets. All 48 forward rates agreed with their adjoint folds within
+1.3 × 10⁻¹⁴ counts/s. Direct photon counts were zero.
+
+Keep 0.3 MeV as a boundary in future camera studies. Further subdivide
+0.1–0.5 MeV at fixed neutron resolution to test convergence. The present
+comparison measures sensitivity to averaging within this interval. It
+does not establish the accuracy of the fine spectrum or include photons
+below 0.1 MeV.

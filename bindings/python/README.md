@@ -186,6 +186,66 @@ print(pyalea.green_matrix_fold(matrix, profiles)["mean"])
 The columns are upper neutron, upper gamma, lower neutron and lower gamma.
 The first five incident groups are neutrons and the last six are photons.
 
+#### D039c spectral camera
+
+Pass `--spectral` with a coarse, intermediate or fine D039c material file.
+Use the D038 file to run the coarse spectral case.
+
+```sh
+python3 examples/python/07_material_camera.py plan/tokamak_camera_materials.json build/d039c-coarse --spectral
+```
+
+The three accepted transport grid pairs have 5 neutron and 6 photon groups,
+12 neutron and 8 photon groups, or 24 neutron and 16 photon groups. Use P1
+material data collapsed with flat energy weighting, with the D038 materials
+and coefficients in cm⁻¹. The monoenergetic 14.1 MeV source goes in the
+containing neutron group. Its zero-based index is 0 for coarse, 1 for
+intermediate and 3 for fine, where the bounds are 14.075–14.125 MeV.
+
+Each view scores the same five neutron and six photon measurement bins on
+every grid. In each bin the response sums all contained transport groups
+with unit efficiency. The 22 detector rows are ordered upper neutron, upper
+photon, lower neutron and lower photon, with descending energy within each
+species. The source group axis of `camera.grn` follows the transport grid.
+To fold a new 14.1 MeV source, use the `source.group_index` in the matrix
+metadata when building the density array in the example above.
+
+The matrix metadata and `report.json` list the detector bounds in MeV as
+`[low, high]`, the response vectors and the source group. Each bin has
+direct, scattered and total rates in `rates.csv` and forward–adjoint checks
+for every chord set in `report.json`. The spectral solve uses a source
+iteration tolerance of `1e-13` for the weak bins. The report also includes
+solve wall time and, on Linux and macOS, the peak resident memory of the
+process in bytes.
+
+#### D039c.1 Lowest photon group split
+
+```sh
+python3 examples/python/camera_photon_split.py plan/d039c/fine.json build/d039c-photon-split \
+    --sets 4 --ray-count 4096 --seed 9401
+```
+
+The script starts from the D039c fine P1 package with flat collapse spectra.
+It writes `merged.json` with the 0.3 MeV photon edge removed. For P0 and P1,
+it sums the two outgoing photon groups in the prompt and photon transfer
+blocks. It averages the two incident photon rows, totals and excess
+coefficients by their interval widths. The neutron blocks and groupwise
+prompt production are preserved.
+
+The two cases use the same chord seeds, a uniform 14.1 MeV neutron source
+and 16 × 32 aperture directions. Each view scores photons from 0.1 to 0.5
+MeV with unit efficiency. The script checks zero direct response and
+forward–adjoint agreement for both cases and views on every seed.
+
+`rates.csv` gives merged and split rates and their difference in counts/s
+for each seed and view. `summary.json` records the run settings, input and
+merged file hashes, reciprocity residual and paired statistics. Differences
+are split minus merged. Their standard error is the sample standard
+deviation of the per-seed differences divided by the square root of the
+number of pairs. For one pair, the standard error is `null`. Repeat the
+command with the same fine package, seed and run settings to replay the
+comparison.
+
 ### Camera sampling study
 
 The [D039a study](../../examples/python/camera_convergence.py) measures

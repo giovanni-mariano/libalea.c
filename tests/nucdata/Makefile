@@ -90,7 +90,7 @@ help:
 	@echo "  make test-thermal-required - Download and run pinned continuous thermal tests"
 	@echo "  make test-inventory-required - Inventory representative pinned tables"
 	@echo "  make bench_transport - Build the history-parallel transport benchmark"
-	@echo "  make camera_material - Build the D038 ACE material JSON generator"
+	@echo "  make camera_material - Build the camera ACE material JSON generator"
 	@echo "  make test-camera-material CAMERA_DATA_ROOT=... - Smoke test with local Lib80x and eprdata14"
 	@echo "  make camera_rows    - Build the D039a neutron row sweep"
 	@echo "  make test-camera-rows CAMERA_DATA_ROOT=... - Check both Lib80x baseline rows"
@@ -222,8 +222,8 @@ bench_load: bench_load.c $(LIBS)
 bench_transport: bench_transport.c $(LIBS)
 	$(CC) $(BENCH_CFLAGS) $(INCLUDES) -I../../src -o $@ $< $(LIBS)
 
-$(CAMERA_MATERIAL): camera_material.c ../../include/alea_nucdata.h ../../include/alea_nucdata_types.h $(filter %.a,$(LIBS))
-	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $< $(LIBS) -pthread
+$(CAMERA_MATERIAL): camera_material.c ../../src/nucdata/nuclear_internal.h ../../include/alea_nucdata.h ../../include/alea_nucdata_types.h $(filter %.a,$(LIBS))
+	$(CC) $(CFLAGS) $(INCLUDES) -I../../src -o $@ $< $(LIBS) -pthread
 
 $(CAMERA_ROWS): camera_rows.c ../../src/nucdata/nuclear_internal.h ../../include/alea_nucdata.h ../../include/alea_nucdata_types.h $(filter %.a,$(LIBS))
 	$(CC) $(CFLAGS) $(INCLUDES) -I../../src -o $@ $< $(LIBS) -pthread
@@ -308,11 +308,17 @@ test-photon-production-required: data-njoy-test07 data-njoy-test08 test_photon_p
 	../../bin/alea test_photon_lua.lua
 
 test-camera-material-cli: $(CAMERA_MATERIAL)
-	@set -eu; output=$$(mktemp); trap 'rm -f "$$output"' EXIT; \
-	for args in '33' '1 0' '1 -1' '1 4294967296'; do \
-		if "$(abspath $(CAMERA_MATERIAL))" "$(CAMERA_DATA_ROOT)" $$args >"$$output" 2>/dev/null; then exit 1; fi; \
+	@set -eu; work=$$(mktemp -d); trap 'rm -rf "$$work"' EXIT; \
+	output="$$work/output"; errors="$$work/errors"; \
+	for args in '33' '1 0' '1 -1' '1 4294967296' '1 1 unknown' '1 1 FINE' \
+	            '1 1 fine 0' '1 1 fine -1' '1 1 fine 4294967296' '1 1 fine 1x' '1 1 fine 1 extra'; do \
+		if "$(abspath $(CAMERA_MATERIAL))" "$$work" $$args >"$$output" 2>"$$errors"; then exit 1; fi; \
 		test ! -s "$$output"; \
+		grep -q '^Usage:' "$$errors"; \
 	done; \
+	if "$(abspath $(CAMERA_MATERIAL))" "$$work" 1 1 "" >"$$output" 2>"$$errors"; then exit 1; fi; \
+	test ! -s "$$output"; \
+	grep -q '^Usage:' "$$errors"; \
 	if "$(abspath $(CAMERA_MATERIAL))" "$$output" >"$$output" 2>/dev/null; then exit 1; fi; \
 	test ! -s "$$output"
 

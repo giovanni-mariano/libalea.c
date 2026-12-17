@@ -162,6 +162,17 @@ alea_error_t alea_nuc_elastic_project(const alea_nuc_angular_point_t* point,
     double awr, double energy, const double* bounds, size_t groups,
     size_t order, double weight, double* row);
 
+/* Collapse the full neutron production matrix using refined_samples draws
+ * per sampled reaction and incident quadrature node in the zero-based
+ * refined_group for every nuclide. Other groups use samples_per_energy.
+ * Both sample counts must be in [1, UINT32_MAX]. The event sequence, output
+ * layout, and transactional error behavior match production_material. */
+alea_error_t alea_nuc_mg_production_refined(const alea_nuc_multigroup_t* grid,
+    const alea_nuc_nuclide_t* const* nuclides, const double* number_densities,
+    size_t count, size_t order, size_t subdivisions, size_t samples_per_energy,
+    uint64_t seed, size_t refined_group, size_t refined_samples,
+    double* total, double* transfer, double* excess);
+
 /* Collapse the first incident row for one nuclide, with the full grid and
  * output layout of alea_nuc_mg_production_material. All other rows are zero
  * on success, and outputs are unchanged on error. Use one nuclide to retain

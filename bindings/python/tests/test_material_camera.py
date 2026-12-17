@@ -16,28 +16,40 @@ import pyalea
 
 
 EXAMPLE = Path(__file__).resolve().parents[3] / "examples/python/07_material_camera.py"
+COARSE_NEUTRON = [14.2, 14, 10, 5, 1, .1]
+COARSE_PHOTON = [20, 10, 5, 2, 1, .5, .1]
+INTERMEDIATE_NEUTRON = [14.2, 14.15, 14.05, 14, 12, 10, 7.5, 5, 3, 1, .5, .25, .1]
+INTERMEDIATE_PHOTON = [20, 10, 7.5, 5, 3, 2, 1, .5, .1]
+FINE_NEUTRON = [14.2, 14.175, 14.15, 14.125, 14.075, 14.05, 14.025, 14, 13,
+                12, 11, 10, 8.75, 7.5, 6.25, 5, 4, 3, 2, 1, .75, .5, .375, .25, .1]
+FINE_PHOTON = [20, 15, 10, 8.75, 7.5, 6.25, 5, 4, 3, 2.5, 2, 1.5, 1, .75, .5, .3, .1]
+
+
+def synthetic_materials(neutron_edges, photon_edges):
+    n, p = len(neutron_edges) - 1, len(photon_edges) - 1
+
+    def material(scale):
+        nn = np.eye(n)*.11 + np.eye(n, k=1)*.07
+        pp = np.eye(p)*.09 + np.eye(p, k=1)*.04
+        prompt = np.full((n, p), .048/p)
+        return dict(
+            neutron_total=[.65*scale]*n, neutron_excess=[.01*scale]*n,
+            photon_total=[.4*scale]*p, photon_excess=[.02*scale]*p,
+            neutron_transfer=(scale*np.stack((nn, .12*nn))).tolist(),
+            photon_transfer=(scale*np.stack((pp, -.1*pp))).tolist(),
+            prompt_production=[.06*scale]*n,
+            prompt_transfer=(scale*np.stack((prompt, -.08*prompt))).tolist(),
+        )
+
+    return dict(neutron_edges_mev=neutron_edges, photon_edges_mev=photon_edges, order=1,
+                materials=[material(1), material(1.5)],
+                metadata=dict(evaluation="synthetic P1", group_order=["neutron", "photon"],
+                              materials=[{"name": "panel"}, {"name": "collimator"}]))
 
 
 @pytest.fixture
 def material_data():
-    def material(scale):
-        nn = np.eye(5)*.11 + np.eye(5, k=1)*.07
-        pp = np.eye(6)*.09 + np.eye(6, k=1)*.04
-        prompt = np.full((5, 6), .008)
-        return dict(
-            neutron_total=[.65*scale]*5, neutron_excess=[.01*scale]*5,
-            photon_total=[.4*scale]*6, photon_excess=[.02*scale]*6,
-            neutron_transfer=(scale*np.stack((nn, .12*nn))).tolist(),
-            photon_transfer=(scale*np.stack((pp, -.1*pp))).tolist(),
-            prompt_production=[.06*scale]*5,
-            prompt_transfer=(scale*np.stack((prompt, -.08*prompt))).tolist(),
-        )
-
-    return dict(neutron_edges_mev=[14.2, 14, 10, 5, 1, .1],
-                photon_edges_mev=[20, 10, 5, 2, 1, .5, .1], order=1,
-                materials=[material(1), material(1.5)],
-                metadata=dict(evaluation="synthetic P1", group_order=["neutron", "photon"],
-                              materials=[{"name": "panel"}, {"name": "collimator"}]))
+    return synthetic_materials(COARSE_NEUTRON, COARSE_PHOTON)
 
 
 @pytest.fixture
@@ -167,3 +179,121 @@ def test_invalid_material_arrays(material_data, tmp_path, key, value):
     path.write_text(json.dumps(material_data), encoding="utf-8")
     with pytest.raises(ValueError, match=rf"panel\.{key}"):
         load(path)
+
+
+@pytest.mark.parametrize(("grid", "neutron_edges", "photon_edges", "source_index", "source_bounds"), [
+    ("coarse", COARSE_NEUTRON, COARSE_PHOTON, 0, [14, 14.2]),
+    ("intermediate", INTERMEDIATE_NEUTRON, INTERMEDIATE_PHOTON, 1, [14.05, 14.15]),
+    ("fine", FINE_NEUTRON, FINE_PHOTON, 3, [14.075, 14.125]),
+])
+def test_spectral_camera(grid, neutron_edges, photon_edges, source_index, source_bounds, tmp_path):
+    material = tmp_path / "materials.json"
+    data = synthetic_materials(neutron_edges, photon_edges)
+    data["metadata"]["source_neutron_group"] = 0  # Lookup must use the edges.
+    material.write_text(json.dumps(data), encoding="utf-8")
+    output = tmp_path / "spectral"
+    result = subprocess.run(
+        [sys.executable, str(EXAMPLE), str(material), str(output), "--spectral",
+         "--ray-count", "4096", "--sets", "1", "--cosine-bins", "8", "--direction-azimuths", "12"],
+        text=True, capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+    n, p = len(neutron_edges) - 1, len(photon_edges) - 1
+    matrix = pyalea.green_matrix_read(output / "camera.grn")
+    report = json.loads((output / "report.json").read_text(encoding="utf-8"))
+    provenance = json.loads(matrix["metadata"])
+    assert provenance == report["provenance"]
+    assert provenance["spectral_grid"] == grid
+    assert provenance["neutron_edges_mev"] == neutron_edges
+    assert provenance["photon_edges_mev"] == photon_edges
+    assert provenance["collapse_spectra"] == dict(neutron="flat in energy", photon="flat in energy")
+    assert provenance["options"]["tolerance"] == 1e-13
+    assert report["performance"]["elapsed_seconds"] > 0
+    if sys.platform in ("linux", "darwin"):
+        assert report["performance"]["peak_rss_bytes"] > 0
+    assert (matrix["neutron_groups"], matrix["photon_groups"]) == (n, p)
+    assert matrix["direct"].shape == (22, 75, n+p)
+    assert matrix["scattered"].shape == (1, 22, 75, n+p)
+    assert matrix["volumes"].shape == (22, 75)
+    np.testing.assert_allclose(matrix["volumes"][:, :2], 3*np.pi**2)
+    assert not matrix["volumes"][:, 2:].any()
+    assert not matrix["direct"][:, 2:].any()
+    assert not matrix["scattered"][:, :, 2:].any()
+
+    source = provenance["source"]
+    assert source["group_index"] == source_index
+    assert source["energy_bounds_mev"] == source_bounds
+    assert source["energy_mev"] == 14.1 and source["spectrum"] == "monoenergetic"
+    density = np.zeros_like(matrix["direct"][:1])
+    density[0, :2, source_index] = source["density_per_cm3_s"]
+    emissions = density * matrix["volumes"][:, :, None]
+    np.testing.assert_allclose(emissions.sum(axis=(1, 2)), 1e6)
+    folded = pyalea.green_matrix_fold(matrix, density)["mean"][0]
+    direct = (matrix["direct"] * emissions).sum(axis=(1, 2))
+    scattered = (matrix["scattered"][0] * emissions).sum(axis=(1, 2))
+
+    with (output / "rates.csv").open(newline="") as stream:
+        rows = {(row["detector"], row["component"]): float(row["counts_per_s"])
+                for row in csv.DictReader(stream)}
+    assert len(rows) == 66
+    detectors = provenance["detectors"]
+    assert len(detectors) == 22
+    checks = report["samples"][0]["channels"]
+    assert len(checks) == 22
+    i = 0
+    for view in ("upper", "lower"):
+        for species, edges, bins in (("neutron", neutron_edges, COARSE_NEUTRON),
+                                     ("photon", photon_edges, COARSE_PHOTON)):
+            for high, low in zip(bins, bins[1:]):
+                detector = detectors[i]
+                assert (detector["view"], detector["species"]) == (view, species)
+                assert detector["energy_bounds_mev"] == [low, high]
+                expected = [int(a <= high and b >= low) for a, b in zip(edges, edges[1:])]
+                expected = expected + [0]*p if species == "neutron" else [0]*n + expected
+                assert detector["response"] == expected
+
+                name = detector["channel"]
+                assert rows[name, "direct"] == pytest.approx(direct[i])
+                assert rows[name, "scattered"] == pytest.approx(scattered[i])
+                assert rows[name, "total"] == pytest.approx(folded[i])
+                check = checks[name]
+                assert check["forward"]["converged"] and check["adjoint"]["converged"]
+                assert check["folded_counts_per_s"] == pytest.approx(folded[i])
+                assert check["forward_counts_per_s"] == pytest.approx(folded[i], rel=1e-10, abs=1e-12)
+                if species == "neutron" and high == 14.2:
+                    assert direct[i] > 0
+                else:
+                    assert direct[i] == 0
+                if species == "photon":
+                    assert scattered[i] > 0
+                i += 1
+
+
+@pytest.mark.parametrize(("spectral", "changes", "error"), [
+    (False, {}, "neutron_edges_mev"),
+    (True, {"photon_edges_mev": FINE_PHOTON}, "grid pair"),
+    (True, {"neutron_edges_mev": [14.16 if e == 14.15 else e for e in INTERMEDIATE_NEUTRON]},
+     "neutron_edges_mev"),
+    (True, {"photon_edges_mev": INTERMEDIATE_PHOTON[::-1]}, "photon_edges_mev"),
+    (True, {"order": 0}, "order must be 1"),
+    (True, {"metadata": {"spectra": {"neutron": "Gaussian", "photon": "flat in energy"}}},
+     r"metadata\.spectra"),
+])
+def test_spectral_camera_rejects_invalid_input(spectral, changes, error, tmp_path):
+    load = runpy.run_path(str(EXAMPLE))["load_materials"]
+    data = synthetic_materials(INTERMEDIATE_NEUTRON, INTERMEDIATE_PHOTON)
+    path = tmp_path / "invalid.json"
+    path.write_text(json.dumps(dict(data, **changes)), encoding="utf-8")
+    with pytest.raises(ValueError, match=error):
+        load(path, spectral=spectral)
+
+
+def test_spectral_camera_rejects_coarse_array_on_fine_grid(material_data, tmp_path):
+    load = runpy.run_path(str(EXAMPLE))["load_materials"]
+    data = synthetic_materials(FINE_NEUTRON, FINE_PHOTON)
+    data["materials"][0]["prompt_transfer"] = material_data["materials"][0]["prompt_transfer"]
+    path = tmp_path / "invalid.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"panel\.prompt_transfer.*\(2, 24, 16\)"):
+        load(path, spectral=True)

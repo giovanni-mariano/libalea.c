@@ -190,6 +190,11 @@ TEST(production_material_rejection_preserves_all_outputs) {
         ASSERT(memcmp(total, original_total, sizeof(total)) == 0);
         ASSERT(memcmp(transfer, original_transfer, sizeof(transfer)) == 0);
         ASSERT(memcmp(excess, original_excess, sizeof(excess)) == 0);
+        ASSERT_EQ(alea_nuc_mg_production_refined(&grid, tables, densities, 2, order,
+                      2, 1, 42, 1, 7, total, transfer, excess), cases[i].expected);
+        ASSERT(memcmp(total, original_total, sizeof(total)) == 0);
+        ASSERT(memcmp(transfer, original_transfer, sizeof(transfer)) == 0);
+        ASSERT(memcmp(excess, original_excess, sizeof(excess)) == 0);
         ASSERT_EQ(alea_nuc_mg_production_first_row(&grid, &target, densities[1], order,
                       2, 1, 42, total, transfer, excess), cases[i].expected);
         ASSERT(memcmp(total, original_total, sizeof(total)) == 0);
@@ -311,6 +316,95 @@ TEST(production_window_rejection_preserves_all_outputs) {
         memcpy(excess, original_excess, sizeof(excess));
         ASSERT_EQ(alea_nuc_mg_production_window(&grid, windows[i][0], windows[i][1],
                       &hydrogen, 0.125, order, 2, 7, 42, total, transfer, excess),
+                  ALEA_ERR_INVALID_ARG);
+        ASSERT(memcmp(total, original_total, sizeof(total)) == 0);
+        ASSERT(memcmp(transfer, original_transfer, sizeof(transfer)) == 0);
+        ASSERT(memcmp(excess, original_excess, sizeof(excess)) == 0);
+    }
+}
+
+TEST(production_refined_matches_seeded_full_runs_by_incident_group) {
+    enum { groups = 3, order = 3, entries = (order + 1) * groups * groups };
+    double bounds[] = {6, 4, 2, 0};
+    const alea_nuc_multigroup_t grid = {
+        .n_groups = groups, .bounds = bounds, .spectrum = rising_spectrum
+    };
+    double incident[] = {4}, outgoing[] = {0.5, 3.5};
+    double pdf[] = {0.5, 0.5}, cdf[] = {0.5, 1};
+    int interpolation[] = {0}, n_discrete[] = {2}, n_out[] = {2};
+    double* outgoing_tables[] = {outgoing}, *pdf_tables[] = {pdf}, *cdf_tables[] = {cdf};
+    alea_nuc_energy_dist_t sampled = {
+        .law = ALEA_NUC_ELAW_CONT_TABULAR,
+        .tab = {.n_ein = 1, .ein = incident, .interpolation = interpolation,
+                .n_discrete = n_discrete, .n_eout = n_out, .eout = outgoing_tables,
+                .pdf = pdf_tables, .cdf = cdf_tables}
+    };
+    alea_nuc_reaction_t reactions[] = {
+        {.mt = 16, .ty = 2, .threshold_index = 1, .n_energies = 4,
+         .xs = one_xs, .energy = &sampled},
+        {.mt = 17, .ty = 3, .threshold_index = 1, .n_energies = 4,
+         .xs = one_xs, .energy = &sampled}
+    };
+    alea_nuc_nuclide_t first = hydrogen, second = scatterer;
+    first.n_reactions = 1;
+    first.reactions = reactions;
+    second.n_reactions = 2;
+    second.reactions = reactions;
+    const alea_nuc_nuclide_t* tables[] = {&first, &second};
+    const double densities[] = {0.125, 0.25};
+    const size_t base_samples = 1, refined_samples = 7;
+    const uint64_t seed = 4101;
+    double base_total[groups], base_transfer[entries], base_excess[groups];
+    double refined_total[groups], refined_transfer[entries], refined_excess[groups];
+    ASSERT_EQ(alea_nuc_mg_production_material(&grid, tables, densities, 2, order, 2,
+                  base_samples, seed, base_total, base_transfer, base_excess), ALEA_OK);
+    ASSERT_EQ(alea_nuc_mg_production_material(&grid, tables, densities, 2, order, 2,
+                  refined_samples, seed, refined_total, refined_transfer, refined_excess), ALEA_OK);
+
+    for (size_t g = 0; g < groups; ++g) {
+        double total[groups], transfer[entries], excess[groups];
+        ASSERT_EQ(alea_nuc_mg_production_refined(&grid, tables, densities, 2, order, 2,
+                      base_samples, seed, g, refined_samples, total, transfer, excess), ALEA_OK);
+        ASSERT(memcmp(total, base_total, sizeof(total)) == 0);
+        ASSERT(memcmp(total, refined_total, sizeof(total)) == 0);
+        ASSERT(memcmp(excess, base_excess, sizeof(excess)) == 0);
+        ASSERT(memcmp(excess, refined_excess, sizeof(excess)) == 0);
+        ASSERT(memcmp(base_transfer + g * groups, refined_transfer + g * groups,
+                      groups * sizeof(double)) != 0);
+        for (size_t l = 0; l <= order; ++l) {
+            for (size_t j = 0; j < groups; ++j) {
+                size_t start = (l * groups + j) * groups;
+                const double* expected = j == g ? refined_transfer : base_transfer;
+                ASSERT(memcmp(transfer + start, expected + start, groups * sizeof(double)) == 0);
+            }
+        }
+    }
+}
+
+TEST(production_refined_rejection_preserves_all_outputs) {
+    enum { groups = 2, order = 1, entries = (order + 1) * groups * groups };
+    double bounds[] = {6, 4, 0};
+    const alea_nuc_multigroup_t grid = {
+        .n_groups = groups, .bounds = bounds, .spectrum = rising_spectrum
+    };
+    const alea_nuc_nuclide_t* table = &hydrogen;
+    const double density = 0.125;
+    const struct { size_t group, samples; } cases[] = {
+        {groups, 7}, {SIZE_MAX, 7}, {0, 0},
+#if SIZE_MAX > UINT32_MAX
+        {0, (size_t)UINT32_MAX + 1},
+#endif
+    };
+    const double original_total[groups] = {-1, -2};
+    const double original_transfer[entries] = {-3, -4, -5, -6, -7, -8, -9, -10};
+    const double original_excess[groups] = {-11, -12};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        double total[groups], transfer[entries], excess[groups];
+        memcpy(total, original_total, sizeof(total));
+        memcpy(transfer, original_transfer, sizeof(transfer));
+        memcpy(excess, original_excess, sizeof(excess));
+        ASSERT_EQ(alea_nuc_mg_production_refined(&grid, &table, &density, 1, order, 2,
+                      1, 42, cases[i].group, cases[i].samples, total, transfer, excess),
                   ALEA_ERR_INVALID_ARG);
         ASSERT(memcmp(total, original_total, sizeof(total)) == 0);
         ASSERT(memcmp(transfer, original_transfer, sizeof(transfer)) == 0);

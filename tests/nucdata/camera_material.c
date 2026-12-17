@@ -1,18 +1,48 @@
 // SPDX-FileCopyrightText: 2026 Giovanni MARIANO
 // SPDX-License-Identifier: MPL-2.0
 
-#include "alea_nucdata.h"
+#include "nucdata/nuclear_internal.h"
 
 #include <errno.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
-enum { NEUTRONS = 5, PHOTONS = 6, MAX_ORDER = 32, MAX_PROXIES = 3 };
+#define ARRAY_LEN(array) (sizeof(array) / sizeof((array)[0]))
 
-static const double neutron_edges[] = {14.2, 14, 10, 5, 1, 0.1};
-static const double photon_edges[] = {20, 10, 5, 2, 1, 0.5, 0.1};
+enum { MAX_ORDER = 32, MAX_PROXIES = 3 };
+
+typedef struct {
+    const char* name;
+    const double *neutron_edges, *photon_edges;
+    size_t neutrons, photons;
+} grid_t;
+
+static const double coarse_neutrons[] = {14.2, 14, 10, 5, 1, 0.1};
+static const double coarse_photons[] = {20, 10, 5, 2, 1, 0.5, 0.1};
+static const double intermediate_neutrons[] = {
+    14.2, 14.15, 14.05, 14, 12, 10, 7.5, 5, 3, 1, 0.5, 0.25, 0.1
+};
+static const double intermediate_photons[] = {20, 10, 7.5, 5, 3, 2, 1, 0.5, 0.1};
+static const double fine_neutrons[] = {
+    14.2, 14.175, 14.15, 14.125, 14.075, 14.05, 14.025, 14, 13, 12, 11, 10,
+    8.75, 7.5, 6.25, 5, 4, 3, 2, 1, 0.75, 0.5, 0.375, 0.25, 0.1
+};
+static const double fine_photons[] = {
+    20, 15, 10, 8.75, 7.5, 6.25, 5, 4, 3, 2.5, 2, 1.5, 1, 0.75, 0.5, 0.3, 0.1
+};
+static const grid_t grids[] = {
+    {"coarse", coarse_neutrons, coarse_photons,
+     ARRAY_LEN(coarse_neutrons) - 1, ARRAY_LEN(coarse_photons) - 1},
+    {"intermediate", intermediate_neutrons, intermediate_photons,
+     ARRAY_LEN(intermediate_neutrons) - 1, ARRAY_LEN(intermediate_photons) - 1},
+    {"fine", fine_neutrons, fine_photons,
+     ARRAY_LEN(fine_neutrons) - 1, ARRAY_LEN(fine_photons) - 1}
+};
+
+static const double source_neutron_energy = 14.1;
 static const char neutron_xsdir[] = "Lib80x/xsdir";
 static const char photon_xsdir[] = "eprdata14/eprdata14/xsdir";
 static const size_t subdivisions = 1;
@@ -38,15 +68,36 @@ static const composition_t compositions[] = {
 };
 
 typedef struct {
-    double neutron_total[NEUTRONS], neutron_excess[NEUTRONS];
-    double photon_total[PHOTONS], photon_excess[PHOTONS];
-    double prompt_production[NEUTRONS];
-    double neutron_transfer[(MAX_ORDER+1)*NEUTRONS*NEUTRONS];
-    double photon_transfer[(MAX_ORDER+1)*PHOTONS*PHOTONS];
-    double prompt_transfer[(MAX_ORDER+1)*NEUTRONS*PHOTONS];
+    double* coefficients;
+    double *neutron_total, *neutron_excess, *neutron_transfer;
+    double *photon_total, *photon_excess, *photon_transfer;
+    double *prompt_production, *prompt_transfer;
     const alea_nuc_nuclide_t *neutrons[MAX_PROXIES], *photons[MAX_PROXIES];
     double number_densities[MAX_PROXIES];
 } material_t;
+
+static const grid_t* find_grid(const char* name) {
+    for (size_t i = 0; i < ARRAY_LEN(grids); ++i)
+        if (strcmp(grids[i].name, name) == 0) return &grids[i];
+    return NULL;
+}
+
+static bool allocate_coefficients(material_t* material, const grid_t* grid, size_t order) {
+    const size_t n = grid->neutrons, p = grid->photons;
+    const size_t nn = (order + 1) * n * n, pp = (order + 1) * p * p;
+    const size_t np = (order + 1) * n * p;
+    material->coefficients = calloc(3*n + 2*p + nn + pp + np, sizeof(double));
+    if (!material->coefficients) return false;
+    material->neutron_total = material->coefficients;
+    material->neutron_excess = material->neutron_total + n;
+    material->photon_total = material->neutron_excess + n;
+    material->photon_excess = material->photon_total + p;
+    material->prompt_production = material->photon_excess + p;
+    material->neutron_transfer = material->prompt_production + n;
+    material->photon_transfer = material->neutron_transfer + nn;
+    material->prompt_transfer = material->photon_transfer + pp;
+    return true;
+}
 
 static bool parse_size(const char* text, size_t* result) {
     if (*text < '0' || *text > '9') return false;
@@ -108,14 +159,24 @@ static double flat_spectrum(double energy, void* context) {
 
 static bool collapse(const composition_t* composition, const alea_nuc_multigroup_t* neutrons,
                      const alea_nuc_multigroup_t* photons, size_t order, size_t samples,
-                     material_t* material) {
+                     size_t source_group, size_t source_samples, material_t* material) {
     const double* density = material->number_densities;
     const size_t count = composition->count;
-    fprintf(stderr, "camera_material: %s neutron production (P%zu, %zu draws)\n",
+    fprintf(stderr, "camera_material: %s neutron production (P%zu, %zu draws",
             composition->name, order, samples);
-    alea_error_t error = alea_nuc_mg_production_material(neutrons, material->neutrons, density,
-        count, order, subdivisions, samples, neutron_seed,
-        material->neutron_total, material->neutron_transfer, material->neutron_excess);
+    if (source_samples)
+        fprintf(stderr, ", %zu draws in source group %zu", source_samples, source_group);
+    fprintf(stderr, ")\n");
+    alea_error_t error;
+    if (source_samples) {
+        error = alea_nuc_mg_production_refined(neutrons, material->neutrons, density,
+            count, order, subdivisions, samples, neutron_seed, source_group, source_samples,
+            material->neutron_total, material->neutron_transfer, material->neutron_excess);
+    } else {
+        error = alea_nuc_mg_production_material(neutrons, material->neutrons, density,
+            count, order, subdivisions, samples, neutron_seed,
+            material->neutron_total, material->neutron_transfer, material->neutron_excess);
+    }
     const char* stage = "neutron production";
     if (error == ALEA_OK) {
         stage = "prompt photon production";
@@ -156,15 +217,16 @@ static void transfer(const double* values, size_t order, size_t incoming, size_t
     putchar(']');
 }
 
-static void material_json(const material_t* material, size_t order) {
-    printf("{\"neutron_total\": "); vector(material->neutron_total, NEUTRONS);
-    printf(", \"neutron_excess\": "); vector(material->neutron_excess, NEUTRONS);
-    printf(", \"neutron_transfer\": "); transfer(material->neutron_transfer, order, NEUTRONS, NEUTRONS);
-    printf(", \"photon_total\": "); vector(material->photon_total, PHOTONS);
-    printf(", \"photon_excess\": "); vector(material->photon_excess, PHOTONS);
-    printf(", \"photon_transfer\": "); transfer(material->photon_transfer, order, PHOTONS, PHOTONS);
-    printf(", \"prompt_production\": "); vector(material->prompt_production, NEUTRONS);
-    printf(", \"prompt_transfer\": "); transfer(material->prompt_transfer, order, NEUTRONS, PHOTONS);
+static void material_json(const material_t* material, const grid_t* grid, size_t order) {
+    const size_t n = grid->neutrons, p = grid->photons;
+    printf("{\"neutron_total\": "); vector(material->neutron_total, n);
+    printf(", \"neutron_excess\": "); vector(material->neutron_excess, n);
+    printf(", \"neutron_transfer\": "); transfer(material->neutron_transfer, order, n, n);
+    printf(", \"photon_total\": "); vector(material->photon_total, p);
+    printf(", \"photon_excess\": "); vector(material->photon_excess, p);
+    printf(", \"photon_transfer\": "); transfer(material->photon_transfer, order, p, p);
+    printf(", \"prompt_production\": "); vector(material->prompt_production, n);
+    printf(", \"prompt_transfer\": "); transfer(material->prompt_transfer, order, n, p);
     putchar('}');
 }
 
@@ -184,25 +246,27 @@ static void provenance_json(const composition_t* composition, const material_t* 
     printf("]}");
 }
 
-static void write_json(const material_t* materials, size_t count, size_t order, size_t samples) {
-    printf("{\n  \"neutron_edges_mev\": "); vector(neutron_edges, NEUTRONS+1);
-    printf(",\n  \"photon_edges_mev\": "); vector(photon_edges, PHOTONS+1);
+static void write_json(const material_t* materials, size_t count, const grid_t* grid,
+                       size_t order, size_t samples, size_t source_group, size_t source_samples) {
+    printf("{\n  \"neutron_edges_mev\": "); vector(grid->neutron_edges, grid->neutrons + 1);
+    printf(",\n  \"photon_edges_mev\": "); vector(grid->photon_edges, grid->photons + 1);
     printf(",\n  \"order\": %zu,\n  \"materials\": [\n", order);
     for (size_t i = 0; i < count; ++i) {
         printf("%s    ", i ? ",\n" : "");
-        material_json(&materials[i], order);
+        material_json(&materials[i], grid, order);
     }
     printf("\n  ],\n  \"metadata\": {\n"
            "    \"coefficient_units\": \"cm^-1\",\n"
-           "    \"source_neutron_energy_mev\": 14.1,\n"
-           "    \"source_neutron_group\": 0,\n"
+           "    \"source_neutron_energy_mev\": %.1f,\n"
+           "    \"source_neutron_group\": %zu,\n"
            "    \"libraries\": {\"neutron\": \"ENDF/B-VIII.0 Lib80x\", \"photoatomic\": \"eprdata14\"},\n"
            "    \"spectra\": {\"neutron\": \"flat in energy\", \"photon\": \"flat in energy\"},\n"
            "    \"subdivisions\": %zu,\n"
-           "    \"samples_per_energy\": %zu,\n"
-           "    \"seeds\": {\"neutron_production\": %" PRIu64 ", \"prompt_photon\": %" PRIu64
+           "    \"samples_per_energy\": %zu,\n", source_neutron_energy, source_group, subdivisions, samples);
+    if (source_samples) printf("    \"source_neutron_samples\": %zu,\n", source_samples);
+    printf("    \"seeds\": {\"neutron_production\": %" PRIu64 ", \"prompt_photon\": %" PRIu64
            ", \"photoatomic\": %" PRIu64 "},\n"
-           "    \"materials\": [\n", subdivisions, samples, neutron_seed, prompt_seed, photon_seed);
+           "    \"materials\": [\n", neutron_seed, prompt_seed, photon_seed);
     for (size_t i = 0; i < count; ++i) {
         printf("%s      ", i ? ",\n" : "");
         provenance_json(&compositions[i], &materials[i]);
@@ -211,34 +275,52 @@ static void write_json(const material_t* materials, size_t count, size_t order, 
 }
 
 int main(int argc, char** argv) {
-    size_t order = 1, samples = 1;
-    if (argc < 2 || argc > 4 || !*argv[1] ||
+    size_t order = 1, samples = 1, source_samples = 0;
+    const grid_t* grid = argc > 4 ? find_grid(argv[4]) : &grids[0];
+    if (argc < 2 || argc > 6 || !*argv[1] || !grid ||
         (argc > 2 && (!parse_size(argv[2], &order) || order > MAX_ORDER)) ||
-        (argc > 3 && (!parse_size(argv[3], &samples) || !samples || samples > UINT32_MAX))) {
-        fprintf(stderr, "Usage: %s DATA_ROOT [order [samples]]\n"
-                "  order 0..%d, samples 1..%" PRIu32 " (defaults P1 and 1 draw)\n",
+        (argc > 3 && (!parse_size(argv[3], &samples) || !samples || samples > UINT32_MAX)) ||
+        (argc > 5 && (!parse_size(argv[5], &source_samples) || !source_samples || source_samples > UINT32_MAX))) {
+        fprintf(stderr, "Usage: %s DATA_ROOT [order [samples [coarse|intermediate|fine [source_samples]]]]\n"
+                "  order 0..%d, samples and source_samples 1..%" PRIu32 "\n"
+                "  defaults P1, 1 draw, coarse\n"
+                "  source_samples overrides neutron production draws in the source group\n",
                 argv[0], MAX_ORDER, UINT32_MAX);
         return EXIT_FAILURE;
     }
 
-    enum { MATERIALS = sizeof(compositions) / sizeof(compositions[0]) };
-    material_t materials[MATERIALS];
+    size_t source_group = 0;
+    while (source_group < grid->neutrons && source_neutron_energy < grid->neutron_edges[source_group + 1])
+        ++source_group;
+    if (source_group == grid->neutrons || source_neutron_energy > grid->neutron_edges[0]) {
+        fprintf(stderr, "camera_material: source neutron energy is outside the %s grid\n", grid->name);
+        return EXIT_FAILURE;
+    }
+
+    enum { MATERIALS = ARRAY_LEN(compositions) };
+    material_t materials[MATERIALS] = {0};
     int status = EXIT_FAILURE;
     alea_nuc_xsdir_t* neutron_library = load_xsdir(argv[1], neutron_xsdir);
     alea_nuc_xsdir_t* photon_library = load_xsdir(argv[1], photon_xsdir);
-    alea_nuc_multigroup_t* neutrons = alea_nuc_mg_create(NEUTRONS, neutron_edges);
-    alea_nuc_multigroup_t* photons = alea_nuc_mg_create(PHOTONS, photon_edges);
+    alea_nuc_multigroup_t* neutrons = alea_nuc_mg_create((int)grid->neutrons, grid->neutron_edges);
+    alea_nuc_multigroup_t* photons = alea_nuc_mg_create((int)grid->photons, grid->photon_edges);
     if (!neutrons || !photons) fprintf(stderr, "camera_material: cannot create group grids\n");
     if (!neutron_library || !photon_library || !neutrons || !photons) goto cleanup;
     alea_nuc_mg_set_spectrum(neutrons, flat_spectrum, NULL);
     alea_nuc_mg_set_spectrum(photons, flat_spectrum, NULL);
 
-    for (size_t i = 0; i < MATERIALS; ++i)
+    for (size_t i = 0; i < MATERIALS; ++i) {
+        if (!allocate_coefficients(&materials[i], grid, order)) {
+            fprintf(stderr, "camera_material: cannot allocate coefficients for %s\n", compositions[i].name);
+            goto cleanup;
+        }
         if (!load_proxies(&compositions[i], neutron_library, photon_library, &materials[i])) goto cleanup;
+    }
     for (size_t i = 0; i < MATERIALS; ++i)
-        if (!collapse(&compositions[i], neutrons, photons, order, samples, &materials[i])) goto cleanup;
+        if (!collapse(&compositions[i], neutrons, photons, order, samples,
+                      source_group, source_samples, &materials[i])) goto cleanup;
 
-    write_json(materials, MATERIALS, order, samples);
+    write_json(materials, MATERIALS, grid, order, samples, source_group, source_samples);
     if (fflush(stdout) == EOF || ferror(stdout)) {
         fprintf(stderr, "camera_material: cannot write JSON to stdout\n");
         goto cleanup;
@@ -246,6 +328,7 @@ int main(int argc, char** argv) {
     status = EXIT_SUCCESS;
 
 cleanup:
+    for (size_t i = 0; i < MATERIALS; ++i) free(materials[i].coefficients);
     alea_nuc_mg_destroy(neutrons);
     alea_nuc_mg_destroy(photons);
     alea_nuc_xsdir_free(neutron_library);
