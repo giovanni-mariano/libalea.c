@@ -2379,3 +2379,80 @@ Before choosing an angular order for quantitative predictions, check
 P5 and P7 at higher chord counts and with more paired seeds. Track
 failed solves as well as rate differences. The tungsten cone test and
 the camera rates both leave angular convergence open.
+
+## D039d.1 Separate chord sampling from angular order
+
+2026-12-17 · Phase 6 · Follows D039d
+
+Use the [same P7 master](d039d/p7.json), the same truncation to P5,
+camera, source and aperture quadrature as D039d. For each of seeds
+9401–9408 run both orders at 8192, 16384 and 32768 chords. Hold the
+relative tolerance at 10⁻¹³ and the cap at 500 iterations per stage.
+Count failures explicitly. Omit a paired estimate if any required
+solve fails. The earlier 4096-chord pilot had a different cap and
+fewer seeds and stays separate.
+
+Use forward transport for this sweep. Fold the direct Green function
+with the two source halves and subtract it from each channel total.
+Keep signed scattered rates in counts/s. For each comparison subtract
+rates within a seed first, then divide the sample standard deviation
+of those differences by √8 to obtain the standard error. Comparisons
+across chord counts share the random number stream. The focused sampler
+changes the boundary between uniform and targeted draws with the chord
+count, so the smaller set need not be a subset of the larger one.
+
+Replay the sweep with the [stability example](../examples/python/camera_stability.py).
+
+```sh
+ALEA_NUM_THREADS=1 python3 examples/python/camera_stability.py plan/d039d/p7.json build/d039d-stability \
+    --rays 8192 16384 32768 --sets 8 --seed 9401
+```
+
+For the [saved rates](d039d/stability/rates.csv) the parallel verification
+runs used explicit bin masks and an extra broadband neutron tally per
+view. The direct term came from D039d, since neither the flight geometry
+nor attenuation varies with scattering order or chord count. A separate
+run of the example recomputed this term and reproduced the rates and
+iteration counts at both 8192 and 16384 chords for seed 9401 at both
+orders. The eight overlapping solves at 8192 chords reproduced the D039d
+Green function results for all channels to relative tolerance 10⁻¹⁰
+plus absolute tolerance 10⁻¹² counts/s.
+
+The [paired comparisons](d039d/stability/summary.json) use the example's
+aggregation function. The following table shows the scattered 14–14.2 MeV
+neutron rate. Differences are P5 minus P7 with one paired standard error.
+Iteration counts include both neutron and photon stages.
+
+| Chords | P7 iterations | Upper P7 | Upper difference | Lower P7 | Lower difference |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 8192 | 64–217 | 2.098 | 0.105 ± 0.030 | 1.851 | 0.079 ± 0.025 |
+| 16384 | 50–68 | 1.961 | 0.108 ± 0.019 | 1.777 | 0.093 ± 0.012 |
+| 32768 | 48–73 | 1.892 | 0.106 ± 0.017 | 1.857 | 0.072 ± 0.016 |
+
+![Scattered D–T peak and paired differences](d039d/stability/stability.png)
+
+All 48 solves converged. The three neutron channels summed to the
+separate broadband neutron response in each view within 10⁻¹¹ relative
+plus 10⁻¹² counts/s absolute tolerance. The slowest P7 seed at 8192
+chords, 9408, took 217, 61 and 73 iterations as density increased.
+The iteration count need not decrease at every refinement.
+
+At 32768 chords, P7 reduces the mean scattered peak relative to P5 by
+5.3% in the upper view and 3.7% in the lower view. The broad photon rate
+changes by less than 0.1% in both views. For P7, subtracting the 32768
+peak from the 16384 peak gives +0.070 ± 0.080 counts/s above and
+−0.080 ± 0.065 below. The absolute P7 peak has a standard error of
+0.073 and 0.098 counts/s respectively at 32768 chords. Eight seeds
+therefore leave substantial uncertainty in absolute rates even though
+pairing resolves an order effect.
+
+**Decision.** Use 16384 chords as a starting point for further paired
+P5/P7 studies of this camera and repeat at 32768 to check sensitivity.
+Keep 8192 available for quick checks. Increasing chord density alone
+does not remove the angular sensitivity. The neutron stage runs before photon
+production, so the neutron peak already isolates neutron transfer.
+For the photon response, next vary neutron, prompt and photon transfer
+orders one at a time to separate their contributions. Retain the independent angular check before
+selecting a reference order. These comparisons do not account for
+material sampling uncertainty or validate the rates against a
+continuous-energy calculation.

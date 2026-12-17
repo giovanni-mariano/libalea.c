@@ -323,6 +323,46 @@ standard errors for the scattered and total rates in each bin. Each
 difference is the selected order minus P7 on the same chord seed. A
 single seed gives a `null` standard error.
 
+#### D039d.1 Forward stability study
+
+~~~sh
+python3 examples/python/camera_stability.py plan/d039d/p7.json build/d039d-stability \
+    --rays 8192 16384 --sets 8 --seed 9401
+~~~
+
+Each chord count uses the same consecutive seeds for P5 and P7. The
+decision record's three-count sweep adds 32768 with
+`--rays 8192 16384 32768`. The study scores the eight D039d channels with
+forward transport, 16 × 32
+aperture directions, a source iteration tolerance of `1e-13` and a cap of
+500 iterations per stage. It folds the direct Green coefficients against
+the source and subtracts that rate from the forward total. Scattered
+rates retain their sign.
+
+The script writes each attempt to `attempts.jsonl` and its eight channel rows
+to `rates.csv`. On nonconvergence, the iteration count and independently
+computed direct rates are retained. The Python binding reports the
+iteration count but omits the residual and forward rates on failure.
+Unavailable values appear as `null` in JSON and empty fields in the CSV.
+Unrelated solver errors stop the run, with completed attempts already
+written to disk.
+
+`summary.json` reports within-seed scattered rate differences for P5
+minus P7 at each chord count and for each lower chord count minus the
+largest at the same order. The standard error uses the sample standard
+deviation of the paired differences divided by the square root of the
+number of pairs. If any expected pair failed or is missing, the mean and
+standard error for that comparison are `null`. A single complete pair
+gives a mean and a `null` standard error.
+
+For parallel runs, load the example with `runpy.run_path`. Call
+`run_case(master, order=7, ray_count=8192, seed=9401)` independently in
+each worker and save its returned attempt. Call
+`aggregate(attempts, ray_counts=(8192, 16384), seeds=range(9401, 9409))`
+with the collected records and the full expected seed list. Aggregation
+joins records by order, chord count and seed, regardless of completion
+order.
+
 ### Camera sampling study
 
 The [D039a study](../../examples/python/camera_convergence.py) measures

@@ -323,6 +323,11 @@ Use common group data to isolate transport error. Then proceed in this order.
     8192 chords per set. The [scattered D–T peak](d039d/rates.png)
     still changes by 4–6% from P5 to P7. Check ray density and seed
     sensitivity before adopting a reference angular order.
+25. D039d.1 checks [P5 and P7 stability](../examples/python/camera_stability.py)
+    over eight seeds at 8192, 16384 and 32768 chords. All 48 forward
+    solves converged. The [peak difference](d039d/stability/stability.png)
+    persists at 32768 chords. Next vary the angular order of each
+    transfer block separately.
 
 The continuous-energy comparison remains necessary to quantify errors from
 the energy groups and reaction data. Full-machine geometry support and
