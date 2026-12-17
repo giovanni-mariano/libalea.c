@@ -1,0 +1,248 @@
+{
+  "1": [
+    {
+      "view": "upper",
+      "species": "neutron",
+      "low_mev": 14,
+      "high_mev": 14.2,
+      "scattered_mean_difference_counts_per_s": -1.2418984195207592,
+      "scattered_standard_error_counts_per_s": 0.13597135081951353,
+      "total_mean_difference_counts_per_s": -1.2418984195206448,
+      "total_standard_error_counts_per_s": 0.1359713508195285
+    },
+    {
+      "view": "upper",
+      "species": "neutron",
+      "low_mev": 10,
+      "high_mev": 14,
+      "scattered_mean_difference_counts_per_s": -0.008418715224549077,
+      "scattered_standard_error_counts_per_s": 0.0018196468643991105,
+      "total_mean_difference_counts_per_s": -0.008418715224544068,
+      "total_standard_error_counts_per_s": 0.0018196468643992083
+    },
+    {
+      "view": "upper",
+      "species": "neutron",
+      "low_mev": 0.1,
+      "high_mev": 10,
+      "scattered_mean_difference_counts_per_s": -0.00810154817404582,
+      "scattered_standard_error_counts_per_s": 0.006225345451889042,
+      "total_mean_difference_counts_per_s": -0.008101548174093226,
+      "total_standard_error_counts_per_s": 0.00622534545190677
+    },
+    {
+      "view": "upper",
+      "species": "photon",
+      "low_mev": 0.1,
+      "high_mev": 20,
+      "scattered_mean_difference_counts_per_s": 0.002197384664913926,
+      "scattered_standard_error_counts_per_s": 0.008662800973988995,
+      "total_mean_difference_counts_per_s": 0.0021973846649144257,
+      "total_standard_error_counts_per_s": 0.008662800973994243
+    },
+    {
+      "view": "lower",
+      "species": "neutron",
+      "low_mev": 14,
+      "high_mev": 14.2,
+      "scattered_mean_difference_counts_per_s": -0.8712862909078287,
+      "scattered_standard_error_counts_per_s": 0.1272964190928571,
+      "total_mean_difference_counts_per_s": -0.8712862909078574,
+      "total_standard_error_counts_per_s": 0.12729641909278547
+    },
+    {
+      "view": "lower",
+      "species": "neutron",
+      "low_mev": 10,
+      "high_mev": 14,
+      "scattered_mean_difference_counts_per_s": -0.004756201774787385,
+      "scattered_standard_error_counts_per_s": 0.0011369639262723615,
+      "total_mean_difference_counts_per_s": -0.00475620177478903,
+      "total_standard_error_counts_per_s": 0.001136963926272801
+    },
+    {
+      "view": "lower",
+      "species": "neutron",
+      "low_mev": 0.1,
+      "high_mev": 10,
+      "scattered_mean_difference_counts_per_s": -0.0031871723607709013,
+      "scattered_standard_error_counts_per_s": 0.004082748720554228,
+      "total_mean_difference_counts_per_s": -0.003187172360820223,
+      "total_standard_error_counts_per_s": 0.004082748720558672
+    },
+    {
+      "view": "lower",
+      "species": "photon",
+      "low_mev": 0.1,
+      "high_mev": 20,
+      "scattered_mean_difference_counts_per_s": 0.0076217754583022546,
+      "scattered_standard_error_counts_per_s": 0.005710241102666163,
+      "total_mean_difference_counts_per_s": 0.007621775458311969,
+      "total_standard_error_counts_per_s": 0.005710241102669277
+    }
+  ],
+  "3": [
+    {
+      "view": "upper",
+      "species": "neutron",
+      "low_mev": 14,
+      "high_mev": 14.2,
+      "scattered_mean_difference_counts_per_s": -0.05215180434007438,
+      "scattered_standard_error_counts_per_s": 0.05813568041156879,
+      "total_mean_difference_counts_per_s": -0.052151804340036634,
+      "total_standard_error_counts_per_s": 0.058135680411537785
+    },
+    {
+      "view": "upper",
+      "species": "neutron",
+      "low_mev": 10,
+      "high_mev": 14,
+      "scattered_mean_difference_counts_per_s": -0.00504236286362043,
+      "scattered_standard_error_counts_per_s": 0.00025187080770599374,
+      "total_mean_difference_counts_per_s": -0.005042362863612874,
+      "total_standard_error_counts_per_s": 0.0002518708077089973
+    },
+    {
+      "view": "upper",
+      "species": "neutron",
+      "low_mev": 0.1,
+      "high_mev": 10,
+      "scattered_mean_difference_counts_per_s": -0.007454287852474761,
+      "scattered_standard_error_counts_per_s": 0.0019200034736768707,
+      "total_mean_difference_counts_per_s": -0.007454287852518393,
+      "total_standard_error_counts_per_s": 0.0019200034736949936
+    },
+    {
+      "view": "upper",
+      "species": "photon",
+      "low_mev": 0.1,
+      "high_mev": 20,
+      "scattered_mean_difference_counts_per_s": -0.009595366966762414,
+      "scattered_standard_error_counts_per_s": 0.0014742914890423808,
+      "total_mean_difference_counts_per_s": -0.009595366966758834,
+      "total_standard_error_counts_per_s": 0.001474291489034311
+    },
+    {
+      "view": "lower",
+      "species": "neutron",
+      "low_mev": 14,
+      "high_mev": 14.2,
+      "scattered_mean_difference_counts_per_s": 0.06716892838521626,
+      "scattered_standard_error_counts_per_s": 0.032287973844357186,
+      "total_mean_difference_counts_per_s": 0.0671689283851542,
+      "total_standard_error_counts_per_s": 0.03228797384434305
+    },
+    {
+      "view": "lower",
+      "species": "neutron",
+      "low_mev": 10,
+      "high_mev": 14,
+      "scattered_mean_difference_counts_per_s": -0.0037820479693899053,
+      "scattered_standard_error_counts_per_s": 0.0008226762089163971,
+      "total_mean_difference_counts_per_s": -0.003782047969386599,
+      "total_standard_error_counts_per_s": 0.0008226762089140763
+    },
+    {
+      "view": "lower",
+      "species": "neutron",
+      "low_mev": 0.1,
+      "high_mev": 10,
+      "scattered_mean_difference_counts_per_s": -0.005203284355944096,
+      "scattered_standard_error_counts_per_s": 0.0019391632980040978,
+      "total_mean_difference_counts_per_s": -0.005203284355989157,
+      "total_standard_error_counts_per_s": 0.001939163298030963
+    },
+    {
+      "view": "lower",
+      "species": "photon",
+      "low_mev": 0.1,
+      "high_mev": 20,
+      "scattered_mean_difference_counts_per_s": -0.005748759218946964,
+      "scattered_standard_error_counts_per_s": 0.0027465855753673624,
+      "total_mean_difference_counts_per_s": -0.005748759218936861,
+      "total_standard_error_counts_per_s": 0.002746585575371501
+    }
+  ],
+  "5": [
+    {
+      "view": "upper",
+      "species": "neutron",
+      "low_mev": 14,
+      "high_mev": 14.2,
+      "scattered_mean_difference_counts_per_s": 0.10044648762267772,
+      "scattered_standard_error_counts_per_s": 0.024962833038019907,
+      "total_mean_difference_counts_per_s": 0.10044648762273134,
+      "total_standard_error_counts_per_s": 0.024962833038030416
+    },
+    {
+      "view": "upper",
+      "species": "neutron",
+      "low_mev": 10,
+      "high_mev": 14,
+      "scattered_mean_difference_counts_per_s": -0.0013732482255050422,
+      "scattered_standard_error_counts_per_s": 0.00016455749436606243,
+      "total_mean_difference_counts_per_s": -0.0013732482255049208,
+      "total_standard_error_counts_per_s": 0.00016455749436595135
+    },
+    {
+      "view": "upper",
+      "species": "neutron",
+      "low_mev": 0.1,
+      "high_mev": 10,
+      "scattered_mean_difference_counts_per_s": -0.0026099983922039938,
+      "scattered_standard_error_counts_per_s": 0.0009137937419762492,
+      "total_mean_difference_counts_per_s": -0.0026099983922533154,
+      "total_standard_error_counts_per_s": 0.0009137937419926658
+    },
+    {
+      "view": "upper",
+      "species": "photon",
+      "low_mev": 0.1,
+      "high_mev": 20,
+      "scattered_mean_difference_counts_per_s": -0.003512293766726182,
+      "scattered_standard_error_counts_per_s": 0.0007469734875298041,
+      "total_mean_difference_counts_per_s": -0.003512293766735841,
+      "total_standard_error_counts_per_s": 0.0007469734875290656
+    },
+    {
+      "view": "lower",
+      "species": "neutron",
+      "low_mev": 14,
+      "high_mev": 14.2,
+      "scattered_mean_difference_counts_per_s": 0.1066098685960441,
+      "scattered_standard_error_counts_per_s": 0.017324187301004317,
+      "total_mean_difference_counts_per_s": 0.10660986859604904,
+      "total_standard_error_counts_per_s": 0.01732418730103332
+    },
+    {
+      "view": "lower",
+      "species": "neutron",
+      "low_mev": 10,
+      "high_mev": 14,
+      "scattered_mean_difference_counts_per_s": -0.0009804174547525385,
+      "scattered_standard_error_counts_per_s": 0.00023623582740674444,
+      "total_mean_difference_counts_per_s": -0.000980417454752535,
+      "total_standard_error_counts_per_s": 0.000236235827406526
+    },
+    {
+      "view": "lower",
+      "species": "neutron",
+      "low_mev": 0.1,
+      "high_mev": 10,
+      "scattered_mean_difference_counts_per_s": -0.0016727887904390698,
+      "scattered_standard_error_counts_per_s": 0.00027393602728637917,
+      "total_mean_difference_counts_per_s": -0.0016727887904944283,
+      "total_standard_error_counts_per_s": 0.00027393602729602553
+    },
+    {
+      "view": "lower",
+      "species": "photon",
+      "low_mev": 0.1,
+      "high_mev": 20,
+      "scattered_mean_difference_counts_per_s": -0.001353076055416319,
+      "scattered_standard_error_counts_per_s": 0.0006671717272771899,
+      "total_mean_difference_counts_per_s": -0.0013530760554150978,
+      "total_standard_error_counts_per_s": 0.0006671717272669436
+    }
+  ]
+}

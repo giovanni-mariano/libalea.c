@@ -2241,3 +2241,141 @@ It does not account for the photon spectrum or the detector response.
 Keep production defaults unchanged. These differences measure energy
 resolution for this P1 model and detector. They exclude angular truncation,
 the 100 keV cutoff and uncertainty in the physical material model.
+
+## D039d Compare angular orders on the fixed camera grid
+
+2026-12-17 · Phase 6 · Follows D039c.2
+
+Hold the 24 neutron and 30 photon reference groups fixed. Use the same
+two-view camera, 14.1 MeV isotropic source at 10⁶ neutrons/s, materials,
+flat collapse weights, cutoffs and seeds as D039c.2. Generate P7 once.
+For order L retain planes 0 through L of every neutron, photon and
+prompt transfer block. The number of real spherical harmonic components
+per energy group is (L + 1)². All higher moments in transport use the
+same sampled collisions as the lower moments.
+
+Score neutrons in 14–14.2, 10–14 and 0.1–10 MeV and photons in 0.1–20
+MeV in each view. Compare the collided terms separately because the
+direct neutron component dominates the first channel. Preserve signs.
+Use four shared sets of 4096 chords with seeds 9401–9404, aperture
+quadrature of 16 × 32 directions, source iteration tolerance 10⁻¹³ and
+a cap of 200 iterations. Use paired differences to P7 to measure order
+sensitivity. P7 is a comparison point, with no assumption of convergence.
+
+### A forward scattering check using W-184
+
+For incident neutrons in 14.075–14.125 MeV, sum the tungsten transfer
+moments over outgoing groups above 14 MeV. Normalize by their P0 sum
+of 0.176912 cm⁻¹. For moments Mₗ the reconstructed density per unit
+laboratory cosine μ at order L is
+
+\[
+f_L(\mu) = \sum_{\ell=0}^L \frac{2\ell+1}{2}
+    \frac{M_\ell}{M_0} P_\ell(\mu).
+\]
+
+Integrate over μ > 0.9 and also integrate the negative part in magnitude
+over the entire cosine range. These integrals measure signed reconstruction
+and oscillations. A density with negative lobes cannot be sampled as a
+probability law. The [single-row check](d039d/tungsten.csv) extends through
+P32 for this row only. The camera solves stop at P7.
+
+![Angular reconstruction and forward integral](d039d/angular.png)
+
+| Order | Forward integral | Integrated negative part |
+| --- | ---: | ---: |
+| P1 | 0.1847 | 0.2971 |
+| P3 | 0.5567 | 0.5310 |
+| P5 | 0.8499 | 0.5374 |
+| P7 | 0.9658 | 0.4683 |
+| P15 | 0.8782 | 0.0040 |
+| P31 | 0.8785 | 0.0002 |
+
+As a separate check, integrate the Lib80x elastic angular CDFs directly
+over the energy-dependent cosine cut, interpolating the adjacent
+incident-energy distributions and multiplying by the elastic cross
+section. Use 20001 incident energies in the source group. For target
+mass ratio A, the outgoing energy cut imposes a minimum center-of-mass
+cosine of 1 − (1 − 14/E)(A + 1)²/(2A). Also apply the laboratory cone
+cut after the elastic velocity transformation. The retained elastic
+coefficient is 0.176531 cm⁻¹, of which 0.155039 cm⁻¹ is in the cone.
+Assigning the remaining nonelastic contribution entirely outside or
+inside the cone gives an estimated range of 87.64–87.85% of P0.
+This verifies a local angular feature independently of the Legendre
+reconstruction. It does not validate the full camera response.
+
+### Camera transport and numerical stability
+
+The [P7 material package](d039d/p7.json) uses the D039c.2 sampling
+settings. Its P1 truncation exactly reproduces the saved D039c.2 package,
+including metadata. As a control, padding P1 transfer with zero moments
+through P7 reproduced the P1 forward rates for seed 9401 at 4096 chords.
+To regenerate the material with the [local data](../tests/nucdata/README.md#camera-materials)
+and check it, run
+
+```sh
+make -C tests/nucdata camera_material
+tests/nucdata/camera_material "$data_root" 7 4 low16 1024 > build/camera-p7.json
+python3 tests/nucdata/check_camera_material.py build/camera-p7.json --grid low16 --source-samples 1024
+```
+
+All P1, P3 and P5 runs completed at 4096 chords. P7 failed the forward
+solve for seeds 9401, 9402 and 9403. For seed 9401 the neutron stage
+converged after 111 iterations. During photon iteration the flux scale
+grew from 357 at iteration 11 to 275310 at iteration 200, with a final
+relative residual of 0.0444. Increasing the cap alone is unlikely to
+resolve this instability. Exclude the entire 4096-chord series from
+the paired comparison to avoid selecting only the successful P7 seed.
+
+Repeat every order with 8192 chords per set and a cap of 500 iterations
+per stage, keeping the same tolerance, quadrature and seeds.
+
+```sh
+ALEA_NUM_THREADS=1 python3 examples/python/camera_angular.py plan/d039d/p7.json build/d039d \
+    --sets 4 --ray-count 8192 --seed 9401 --max-iterations 500
+```
+
+All 16 runs converged. The [128 channel scores](d039d/rates.csv)
+include Green coefficients for the lower and upper source halves.
+Multiplying each by 500000 neutrons/s and summing both halves and both
+components recovers the forward rates within 2.3 × 10⁻¹³ counts/s.
+No scattered rate or saved scattered coefficient was negative. A
+separate forward-only run for P7 seed 9401 also reproduced the sum
+of the three neutron bins with a single broadband response.
+
+![Camera rates by angular order](d039d/rates.png)
+
+Mean collided rates in counts/s follow. The direct term adds
+30.9730 counts/s in the highest neutron bin of each view only.
+The final column gives P5 minus P7 with one paired standard error,
+computed from the four within-seed differences. The [paired data](d039d/pairs.json)
+also include P1 and P3 relative to P7.
+
+| View | Particle and MeV | P1 | P3 | P5 | P7 | P5 − P7 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Upper | n 14–14.2 | 1.0558 | 2.2455 | 2.3981 | 2.2977 | +0.1004 ± 0.0250 |
+| Lower | n 14–14.2 | 0.8975 | 1.8359 | 1.8754 | 1.7688 | +0.1066 ± 0.0173 |
+| Upper | n 10–14 | 0.1044 | 0.1078 | 0.1114 | 0.1128 | −0.00137 ± 0.00016 |
+| Lower | n 10–14 | 0.0918 | 0.0927 | 0.0955 | 0.0965 | −0.00098 ± 0.00024 |
+| Upper | n 0.1–10 | 0.6748 | 0.6755 | 0.6803 | 0.6829 | −0.00261 ± 0.00091 |
+| Lower | n 0.1–10 | 0.5916 | 0.5896 | 0.5932 | 0.5948 | −0.00167 ± 0.00027 |
+| Upper | γ 0.1–20 | 0.9214 | 0.9097 | 0.9157 | 0.9193 | −0.00351 ± 0.00075 |
+| Lower | γ 0.1–20 | 0.8128 | 0.7994 | 0.8038 | 0.8051 | −0.00135 ± 0.00067 |
+
+Mean elapsed seconds per single-thread set were 41, 56, 102 and 182
+for P1 through P7 respectively, with peak process RSS of 43, 44, 48
+and 52 MiB rounded to the nearest MiB. Up to seven runs shared the
+machine. These timings describe this study only.
+
+**Decision.** Keep P1 for low-cost checks. Avoid using it to estimate
+the scattered D–T peak background. Raising P5 to P7 reduces that
+component by 4.2% and 5.7% in the upper and lower views, respectively.
+The change in the corresponding total rates is only about 0.3%.
+The broad photon response shifts by less than 0.4% in each view.
+Varying all transfer blocks together measures their combined effect.
+The error bars cover only chord sampling at fixed material data.
+
+Before choosing an angular order for quantitative predictions, check
+P5 and P7 at higher chord counts and with more paired seeds. Track
+failed solves as well as rate differences. The tungsten cone test and
+the camera rates both leave angular convergence open.

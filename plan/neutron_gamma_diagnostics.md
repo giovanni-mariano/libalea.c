@@ -315,6 +315,14 @@ Use common group data to isolate transport error. Then proceed in this order.
     below 0.5 MeV using the same 24 neutron groups. Use eight uniform
     intervals for exploratory camera studies and sixteen for reference
     comparisons. Keep the energy grid fixed when varying angular order.
+24. D039d compares [P1 through P7](../examples/python/camera_angular.py)
+    on the fixed 24-neutron, 30-photon grid. Reuse moments from one
+    P7 package. Check energy-resolved rates and Green coefficients
+    against the same ray sets and examine [forward scattering in
+    tungsten](d039d/angular.png) separately. All four orders completed at
+    8192 chords per set. The [scattered D–T peak](d039d/rates.png)
+    still changes by 4–6% from P5 to P7. Check ray density and seed
+    sensitivity before adopting a reference angular order.
 
 The continuous-energy comparison remains necessary to quantify errors from
 the energy groups and reaction data. Full-machine geometry support and

@@ -288,6 +288,41 @@ it reports mean grid-minus-16 differences and standard errors for the
 is formed within one shared chord set before estimating the standard error.
 One set gives a `null` standard error.
 
+#### D039d Angular-order comparison
+
+~~~sh
+python3 examples/python/camera_angular.py plan/d039d/p7.json build/d039d \
+    --sets 4 --ray-count 8192 --seed 9401 \
+    --cosine-bins 16 --direction-azimuths 32 --max-iterations 500
+~~~
+
+The [saved master](../../plan/d039d/p7.json) is a P7 material package on the D039c low16 grid with 24
+neutron groups, 30 photon groups and flat collapse weights. The program
+runs P1, P3, P5 and P7 by default. Pass `--order 1`, `3`, `5` or `7` to
+run one order. Each case takes planes 0 through the selected order from
+the same neutron, prompt and photon transfer blocks. Totals, production
+budgets, geometry and group boundaries are shared across orders.
+
+Each view counts neutrons in 14–14.2, 10–14 and 0.1–10 MeV, and photons
+in 0.1–20 MeV, with unit efficiency. The combined solver uses a source
+iteration tolerance of `1e-13` and checks forward–adjoint agreement for
+every seed and bin. P7 failed to converge on seeds 9401–9403 with 4096
+chords per set. Increase `--ray-count` if a run fails to converge.
+
+`rates.csv` records direct, scattered and total counts/s and the direct
+and scattered Green coefficients for each source half at 14.1 MeV, in
+counts per emitted neutron.
+Multiply each coefficient by its source-half emission rate from
+`summary.json` and sum the two products to replay each component. The
+CSV retains signed rates and coefficients, including negative scattered
+values. The summary records the number of negative scattered rates,
+material provenance, wall time and peak process RSS on Linux and macOS.
+
+When all four orders run, the summary gives paired differences and
+standard errors for the scattered and total rates in each bin. Each
+difference is the selected order minus P7 on the same chord seed. A
+single seed gives a `null` standard error.
+
 ### Camera sampling study
 
 The [D039a study](../../examples/python/camera_convergence.py) measures
