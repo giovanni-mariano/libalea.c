@@ -161,6 +161,16 @@ int alea_nuc_validate_angular_internal(
 alea_error_t alea_nuc_elastic_project(const alea_nuc_angular_point_t* point,
     double awr, double energy, const double* bounds, size_t groups,
     size_t order, double weight, double* row);
+
+/* Collapse the first incident row for one nuclide, with the full grid and
+ * output layout of alea_nuc_mg_production_material. All other rows are zero
+ * on success, and outputs are unchanged on error. Use one nuclide to retain
+ * the full collapse's RNG sequence for the selected row. */
+alea_error_t alea_nuc_mg_production_first_row(const alea_nuc_multigroup_t* grid,
+    const alea_nuc_nuclide_t* nuclide, double number_density, size_t order,
+    size_t subdivisions, size_t samples_per_energy, uint64_t seed,
+    double* total, double* transfer, double* excess);
+
 #define ALEA_NUC_ELECTRON_REST_MEV 0.51099895069
 alea_error_t alea_nuc_mg_photoatomic_project(
     const alea_nuc_nuclide_t* element, double energy, const double xs[4],

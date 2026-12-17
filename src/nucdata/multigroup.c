@@ -166,7 +166,7 @@ typedef struct {
     size_t count, capacity, samples;
     uint64_t seed, event;
     double* moments;
-    bool photoatomic;
+    bool photoatomic, first_row_only;
     alea_nuc_secondary_buffer_t buffer;
 } collapse_state_t;
 
@@ -636,6 +636,7 @@ static alea_error_t collapse_material(const alea_nuc_multigroup_t* grid,
     if (groups > SIZE_MAX / sizeof(double) / (order+1) / groups)
         return ALEA_ERR_OVERFLOW;
     if (!valid_bounds(grid)) return ALEA_ERR_INVALID_ARG;
+    const size_t incident_groups = state && state->first_row_only ? 1 : groups;
     size_t entries = (order+1)*groups*groups;
     double* attenuation = alea_nuc_calloc(groups, sizeof(double));
     double* matrix = alea_nuc_calloc(entries, sizeof(double));
@@ -662,7 +663,7 @@ static alea_error_t collapse_material(const alea_nuc_multigroup_t* grid,
                            : prepare_inelastic(nuclides[i], state);
             if (error != ALEA_OK) goto done;
         }
-        for (size_t g = 0; g < groups; ++g) {
+        for (size_t g = 0; g < incident_groups; ++g) {
             error = (photon ? collapse_photoatomic_row : collapse_scattering_row)(
                 nuclides[i], grid, g, order, subdivisions,
                 number_densities[i], row, attenuation, matrix, state, production_excess);
@@ -705,16 +706,34 @@ alea_error_t alea_nuc_mg_scattering_material(const alea_nuc_multigroup_t* grid,
                              subdivisions, total, transfer, &state, NULL);
 }
 
+static alea_error_t production_material(const alea_nuc_multigroup_t* grid,
+    const alea_nuc_nuclide_t* const* nuclides, const double* number_densities,
+    size_t count, size_t order, size_t subdivisions, size_t samples_per_energy,
+    uint64_t seed, bool first_row_only, double* total, double* transfer, double* excess) {
+    if (!excess) return ALEA_ERR_NULL_ARG;
+    if (!samples_per_energy || samples_per_energy > UINT32_MAX)
+        return ALEA_ERR_INVALID_ARG;
+    collapse_state_t state = {
+        .samples = samples_per_energy, .seed = seed, .first_row_only = first_row_only
+    };
+    return collapse_material(grid, nuclides, number_densities, count, order,
+                             subdivisions, total, transfer, &state, excess);
+}
+
 alea_error_t alea_nuc_mg_production_material(const alea_nuc_multigroup_t* grid,
     const alea_nuc_nuclide_t* const* nuclides, const double* number_densities,
     size_t count, size_t order, size_t subdivisions, size_t samples_per_energy,
     uint64_t seed, double* total, double* transfer, double* excess) {
-    if (!excess) return ALEA_ERR_NULL_ARG;
-    if (!samples_per_energy || samples_per_energy > UINT32_MAX)
-        return ALEA_ERR_INVALID_ARG;
-    collapse_state_t state = {.samples = samples_per_energy, .seed = seed};
-    return collapse_material(grid, nuclides, number_densities, count, order,
-                             subdivisions, total, transfer, &state, excess);
+    return production_material(grid, nuclides, number_densities, count, order, subdivisions,
+                               samples_per_energy, seed, false, total, transfer, excess);
+}
+
+alea_error_t alea_nuc_mg_production_first_row(const alea_nuc_multigroup_t* grid,
+    const alea_nuc_nuclide_t* nuclide, double number_density, size_t order,
+    size_t subdivisions, size_t samples_per_energy, uint64_t seed,
+    double* total, double* transfer, double* excess) {
+    return production_material(grid, &nuclide, &number_density, 1, order, subdivisions,
+                               samples_per_energy, seed, true, total, transfer, excess);
 }
 
 alea_error_t alea_nuc_mg_photon_material(const alea_nuc_multigroup_t* grid,

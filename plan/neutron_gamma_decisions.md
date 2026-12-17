@@ -1801,3 +1801,110 @@ difference was 0.0214 ± 0.0243 counts/s over all sixteen. Both are within
 one sampling standard error of symmetry. On seeds 9405–9416, refining from
 16 × 32 to 48 × 64 directions changed the mean neutron rates by about
 0.0332 counts/s and gamma rates by about 0.0007 counts/s.
+
+## D039a Measure sampling uncertainty in the source-group transfer
+
+2026-12-17 · Phase 6 · Follows D038
+
+Vary neutron production from the 14–14.2 MeV incident group, which
+contains the 14.1 MeV D–T source. Keep all five outgoing groups, the
+flat energy weighting, P1 order, quadrature and material densities of
+[D038](#d038-use-evaluated-materials-in-the-two-view-camera). One draw
+means one sampled event per active sampled law at each incident quadrature
+node. Deterministic elastic and discrete level projections are unchanged.
+
+Use [the row generator](../tests/nucdata/camera_rows.c) with Lib80x.
+Restrict the existing production routine to the first incident group of
+one nuclide. The output retains the original grid and all outgoing groups.
+The full collapse advances a random event counter across incident groups
+and nuclides. Its first row therefore replays exactly for Fe-56, the first
+panel constituent, and W-184, the only collimator constituent. This
+shortcut does not in general reproduce the stream for a later constituent.
+
+For each affected material, subtract the corresponding isotope's one-draw
+seed 4101 row from the D038 neutron transfer block and add the new isotope
+row in cm⁻¹. Apply this to both P0 and P1. The Cr-52 and Ni-58 terms remain
+fixed. Also hold all lower incident rows, totals, excess yields, prompt
+photon production and photoatomic data fixed. The resulting uncertainty
+covers only the two resampled neutron rows.
+
+Pair Fe-56 seeds 4102–4109 with W-184 seeds 5102–5109 by index. For
+each pair use 1, 4, 16, 64, 256 and 1024 draws. Estimates at different
+draw counts reuse the beginning of each random stream and are correlated.
+Use the eight independent pairs for statistics at each draw count. Keep
+the original seed 4101 result separate from these statistics.
+
+Use common transport seeds across all material samples. Compare collided
+neutron rates separately because the unchanged direct signal dominates the
+neutron total. The gamma rate is entirely secondary. Average over rays
+within each material sample before measuring the spread across material
+seeds. The sample standard deviation estimates the variability of one
+generated library at fixed transport sampling. Divide by √8 only when
+reporting the standard error of the eight-library mean. Estimates across
+transport seeds reuse material samples and must not be pooled as independent
+observations with the material replicates.
+
+### Transfer results
+
+The [input rows](tokamak_camera_rows.csv) contain the two baseline
+rows and 96 sampled rows, each with five outgoing groups. For each
+degree, divide the Euclidean norm of the five sample standard deviations
+by the mean retained P0 row sum. This describes the spread of a generated
+row relative to overall production, even for signed P1 moments near zero.
+
+| Draws per node | Fe-56 P0 | Fe-56 P1 | W-184 P0 | W-184 P1 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 8.25% | 6.91% | 18.31% | 9.64% |
+| 4 | 4.37% | 4.67% | 5.84% | 4.52% |
+| 16 | 3.48% | 2.12% | 4.09% | 2.81% |
+| 64 | 1.31% | 0.94% | 2.03% | 1.85% |
+| 256 | 0.77% | 0.58% | 1.04% | 0.64% |
+| 1024 | 0.28% | 0.27% | 0.48% | 0.42% |
+
+The W-184 P0 transfer into 0.1–1 MeV changes from 0.07092 cm⁻¹ in
+D038 to 0.12426 cm⁻¹ at 1024 draws, with sample SD 0.00161 cm⁻¹.
+The retained row sums are 0.47112 and 0.46801 cm⁻¹. A row sum check
+alone would miss the redistribution. For the same outgoing bin the
+1024-draw P1 mean is 0.00048 cm⁻¹ with SD 0.00175 cm⁻¹. Its sign
+remains uncertain even in the eight-seed mean.
+
+As a separate sampling check, the pre-D039a production routine evaluated
+the same two rows with 4096 draws using seeds 6201–6204 for Fe-56 and
+7201–7204 for W-184. The corresponding W-184 P0 mean was 0.12431 cm⁻¹.
+All 20 coefficients at 1024 draws agreed with those four-seed estimates
+within two combined standard errors, allowing for floating-point roundoff.
+Both calculations use the same emission laws and ACE data. Independent
+validation of the processing physics remains open.
+
+### Detector response study
+
+The [reproduction command](../bindings/python/README.md) runs 196 forward
+solves with 8192 chords per set and seeds 9401–9404. The table compares
+the D038 fixture with the mean over eight material pairs at 1024 draws.
+All rates are collided counts/s. Direct neutron rates remain 31.00523
+counts/s in each view and direct gamma rates remain zero.
+
+| Channel | D038 | 1024 draws | Change | Material SD / mean | Transport SD / mean |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Upper neutron | 1.56856 | 1.82375 | +16.27% | 0.218% | 17.06% |
+| Lower neutron | 1.35672 | 1.57061 | +15.77% | 0.189% | 13.61% |
+| Upper gamma | 0.91537 | 0.88943 | −2.83% | 0.022% | 15.14% |
+| Lower gamma | 0.81391 | 0.78689 | −3.32% | 0.022% | 11.67% |
+
+Material SD measures variation across generated packages after averaging
+the four shared ray sets. Transport SD measures variation across those
+four sets after averaging the eight packages. Both describe sample spread.
+The paired shifts have the same sign on every set. Including direct counts
+reduces the neutron changes to +0.78% and +0.66% for upper and lower views.
+
+![Sampling convergence](tokamak_camera_sampling.png)
+
+See [coefficient statistics](tokamak_camera_coefficients.csv),
+[rate statistics](tokamak_camera_sampling_rates.csv) and
+[per-seed rates](tokamak_camera_sampling_raw.csv).
+
+Use 1024 draws as a provisional comparison point for these two rows.
+Keep the D038 fixture and production defaults unchanged. Prioritize more
+independent ray sets for absolute camera rates. Other incident groups,
+other constituents, higher angular moments and the choice of weighting
+spectrum still need separate checks.

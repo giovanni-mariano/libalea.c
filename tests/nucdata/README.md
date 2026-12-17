@@ -49,6 +49,32 @@ each species. They do not increase the attenuation cross section.
 Run `make -C tests/nucdata test-camera-material CAMERA_DATA_ROOT="$data_root"`
 to regenerate and check the default data independently of PyAlea.
 
+## Camera neutron transfer sampling
+
+[D039a](../../plan/neutron_gamma_decisions.md#d039a-measure-sampling-uncertainty-in-the-source-group-transfer)
+isolates the effect of sampling the Fe-56 and W-184 neutron transfer
+from the 14–14.2 MeV incident group. Use the same Lib80x directory as
+above. EPRDATA14 is unnecessary for this step because the photon data
+stay fixed. From the repository root, run
+
+```sh
+make -j4 transport
+make -C tests/nucdata camera_rows test-camera-rows CAMERA_DATA_ROOT="$data_root"
+tests/nucdata/camera_rows "$data_root" > build/camera-rows.csv
+```
+
+The [generator](camera_rows.c) writes one record per isotope, draw count,
+generation seed and zero-based outgoing neutron group. P0 and P1 are
+macroscopic coefficients in cm⁻¹, already weighted by each isotope's
+D038 number density. The seed 4101 rows reproduce the Fe and W terms
+used by the original D038 camera. The other seeds sample each draw count
+independently across eight replicates, with a shared random stream across
+draw counts for each replicate.
+
+To run the forward camera sweep without installing ACE data, use the
+[saved rows](../../plan/tokamak_camera_rows.csv) and the
+[PyAlea instructions](../../bindings/python/README.md#camera-sampling-study).
+
 ## Thermal data
 
 The thermal fixture is the NNDC ENDF/B-VII.1 processed thermal-scattering ACE

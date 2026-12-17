@@ -293,9 +293,13 @@ Use common group data to isolate transport error. Then proceed in this order.
     attenuation against pointwise data, compare the direct neutron rate
     with the bore integral and fold each adjoint Green row against the
     same source used in the forward solve.
-19. D039 will refine the energy groups, angular order and data sampling
-    separately. Track their effect on each channel and distinguish these
-    changes from chord sampling uncertainty.
+19. D039a varies the number of draws used to generate the Fe-56 and W-184
+    neutron transfer rows for 14–14.2 MeV. Compare individual P0 and P1
+    coefficients, the outgoing spectrum and the four detector rates
+    across independent material seeds using common transport rays.
+    Keep the flat spectrum and the energy and angular grids fixed.
+    Subsequent work should refine the remaining rows, weighting spectrum,
+    energy groups and angular order separately.
 
 The continuous-energy comparison remains necessary to quantify errors from
 the energy groups and reaction data. Full-machine geometry support and

@@ -186,6 +186,35 @@ print(pyalea.green_matrix_fold(matrix, profiles)["mean"])
 The columns are upper neutron, upper gamma, lower neutron and lower gamma.
 The first five incident groups are neutrons and the last six are photons.
 
+### Camera sampling study
+
+The [D039a study](../../examples/python/camera_convergence.py) measures
+how sampling the Fe-56 and W-184 fast neutron transfer affects detector
+rates. Run it from the repository root with PyAlea and NumPy available.
+The [row generation instructions](../../tests/nucdata/README.md#camera-neutron-transfer-sampling)
+describe how to replace the saved CSV with freshly processed data.
+
+```sh
+ALEA_NUM_THREADS=1 python3 examples/python/camera_convergence.py \
+    plan/tokamak_camera_rows.csv build/d039a --sets 4 --ray-count 8192 --jobs 4
+```
+
+The full study runs 196 forward solves. Reduce the cost with
+`--draws 1 1024` to compare just the endpoints or use fewer transport
+sets. The script always checks all source rows and computes all coefficient
+statistics. Use `--jobs 1` for serial execution.
+
+* `coefficients.csv` gives the mean, sample standard deviation and standard
+  error of each outgoing P0 and P1 coefficient over eight generation seeds.
+* `rates.csv` separates direct and collided rates in counts/s for each
+  material pair, transport seed and channel. The reference is the original
+  D038 material package evaluated on the same transport rays.
+* `rate_summary.csv` measures variability across material pairs after
+  averaging the transport sets, and across transport sets after averaging
+  materials. A blank uncertainty means there is only one sample on that
+  axis. These conditional estimates share data. Do not add them in
+  quadrature as independent uncertainties.
+
 ### Direct response
 
 Use `direct = pyalea.direct_green(system, config)` for the uncollided

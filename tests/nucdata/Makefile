@@ -51,6 +51,7 @@ NJOY_TEST25_DIR = njoy-test25
 TESTS = test_elastic_moments test_endfb80 test_fendl32c test_fendl_delayed_nubar test_eprdata12 test_eprdata14 test_eprdata25 test_photon_xs test_nucdata_integration test_thermal test_photon_production test_production_photon_angles test_production_urr test_urr_matrix test_temperature_mix test_photoatomic_relaxation
 BENCH = bench_load bench_transport
 CAMERA_MATERIAL ?= camera_material
+CAMERA_ROWS ?= camera_rows
 CAMERA_DATA_ROOT ?= .
 PYTHON ?= python3
 
@@ -60,6 +61,7 @@ PYTHON ?= python3
 
 .PHONY: all test test-inventory-required test-photon-production-required test-production-photon-angles-required test-production-urr-required test-urr-matrix-required test-photoatomic-relaxation-required test-temperature-mix-required test-thermal-required clean data data-fendl32c data-endfb80 data-eprdata12 data-eprdata14 data-eprdata25 data-mcplib84 data-endfb71-tsl data-njoy-test74 data-njoy-test07 data-njoy-test08 data-njoy-test25 data-njoy-test59 help
 .PHONY: test-camera-material-cli test-camera-material
+.PHONY: test-camera-rows
 
 all: $(TESTS)
 
@@ -90,6 +92,8 @@ help:
 	@echo "  make bench_transport - Build the history-parallel transport benchmark"
 	@echo "  make camera_material - Build the D038 ACE material JSON generator"
 	@echo "  make test-camera-material CAMERA_DATA_ROOT=... - Smoke test with local Lib80x and eprdata14"
+	@echo "  make camera_rows    - Build the D039a neutron row sweep"
+	@echo "  make test-camera-rows CAMERA_DATA_ROOT=... - Check both Lib80x baseline rows"
 	@echo ""
 	@echo "  make all            - Build all test binaries"
 	@echo "  make test           - Build and run all tests"
@@ -221,6 +225,9 @@ bench_transport: bench_transport.c $(LIBS)
 $(CAMERA_MATERIAL): camera_material.c ../../include/alea_nucdata.h ../../include/alea_nucdata_types.h $(filter %.a,$(LIBS))
 	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $< $(LIBS) -pthread
 
+$(CAMERA_ROWS): camera_rows.c ../../src/nucdata/nuclear_internal.h ../../include/alea_nucdata.h ../../include/alea_nucdata_types.h $(filter %.a,$(LIBS))
+	$(CC) $(CFLAGS) $(INCLUDES) -I../../src -o $@ $< $(LIBS) -pthread
+
 test_fendl32c: test_fendl32c.c $(LIBS)
 	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $< $(LIBS)
 
@@ -314,6 +321,18 @@ test-camera-material: test-camera-material-cli
 	"$(abspath $(CAMERA_MATERIAL))" "$(CAMERA_DATA_ROOT)" >"$$output"; \
 	$(PYTHON) check_camera_material.py "$$output"
 
+test-camera-rows: $(CAMERA_ROWS)
+	@set -eu; output=$$(mktemp); trap 'rm -f "$$output"' EXIT; \
+	if "$(abspath $(CAMERA_ROWS))" "$$output" >"$$output" 2>/dev/null; then exit 1; fi; \
+	test ! -s "$$output"; \
+	"$(abspath $(CAMERA_ROWS))" "$(CAMERA_DATA_ROOT)" --smoke >"$$output"; \
+	awk -F, 'NR == 1 { if ($$0 != "isotope,draws,seed,outgoing,p0,p1") exit 1; next } \
+		{ name = NR <= 6 ? "Fe56" : "W184"; number = "^-?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$$"; \
+		  if (NF != 6 || $$1 != name || $$2 != 1 || $$3 != 4101 || $$4 != (NR-2)%5 || \
+		      $$5 !~ number || $$6 !~ number || $$5+0 < 0 || $$6+0 < -$$5 || $$6+0 > $$5+0) exit 1; \
+		  sum[name] += $$5 } \
+		END { if (NR != 11 || sum["Fe56"] <= 0 || sum["W184"] <= 0) exit 1 }' "$$output"
+
 test-production-photon-angles-required: test_production_photon_angles
 	@test -n "$(ALEA_PRODUCTION_NEUTRON_XSDIR)" || \
 		(echo "ALEA_PRODUCTION_NEUTRON_XSDIR is required"; exit 1)
@@ -354,4 +373,4 @@ test-thermal-required: data-endfb71-tsl data-njoy-test74 data-njoy-test25 test_t
 	ALEA_NUCDATA_REQUIRED=1 ./test_thermal njoy25
 
 clean:
-	rm -f $(TESTS) $(BENCH) $(CAMERA_MATERIAL)
+	rm -f $(TESTS) $(BENCH) $(CAMERA_MATERIAL) $(CAMERA_ROWS)

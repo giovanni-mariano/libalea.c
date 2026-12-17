@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "alea_test.h"
-#include "alea_nucdata.h"
+#include "nucdata/nuclear_internal.h"
 
 #include <math.h>
 #include <string.h>
@@ -190,7 +190,62 @@ TEST(production_material_rejection_preserves_all_outputs) {
         ASSERT(memcmp(total, original_total, sizeof(total)) == 0);
         ASSERT(memcmp(transfer, original_transfer, sizeof(transfer)) == 0);
         ASSERT(memcmp(excess, original_excess, sizeof(excess)) == 0);
+        ASSERT_EQ(alea_nuc_mg_production_first_row(&grid, &target, densities[1], order,
+                      2, 1, 42, total, transfer, excess), cases[i].expected);
+        ASSERT(memcmp(total, original_total, sizeof(total)) == 0);
+        ASSERT(memcmp(transfer, original_transfer, sizeof(transfer)) == 0);
+        ASSERT(memcmp(excess, original_excess, sizeof(excess)) == 0);
     }
+}
+
+TEST(production_first_row_matches_seeded_full_collapse) {
+    enum { groups = 3, order = 3, entries = (order + 1) * groups * groups };
+    double bounds[] = {6, 4, 2, 0};
+    const alea_nuc_multigroup_t grid = {
+        .n_groups = groups, .bounds = bounds, .spectrum = rising_spectrum
+    };
+    double incident[] = {4}, outgoing[] = {0.5, 3.5};
+    double pdf[] = {1.0 / 3.0, 1.0 / 3.0}, cdf[] = {0, 1};
+    int interpolation[] = {2}, n_discrete[] = {0}, n_out[] = {2};
+    double* outgoing_tables[] = {outgoing}, *pdf_tables[] = {pdf}, *cdf_tables[] = {cdf};
+    alea_nuc_energy_dist_t continuum = {
+        .law = ALEA_NUC_ELAW_CONT_TABULAR,
+        .tab = {.n_ein = 1, .ein = incident, .interpolation = interpolation,
+                .n_discrete = n_discrete, .n_eout = n_out, .eout = outgoing_tables,
+                .pdf = pdf_tables, .cdf = cdf_tables}
+    };
+    alea_nuc_reaction_t reaction = {
+        .mt = 16, .ty = 2, .threshold_index = 1, .n_energies = 4,
+        .xs = one_xs, .energy = &continuum
+    };
+    alea_nuc_nuclide_t target = hydrogen;
+    target.n_reactions = 1;
+    target.reactions = &reaction;
+    const alea_nuc_nuclide_t* table = &target;
+    const double density = 0.125;
+    const uint64_t seeds[] = {4101, 4109};
+    double first_transfer[2][entries];
+    for (size_t i = 0; i < sizeof(seeds) / sizeof(*seeds); ++i) {
+        double total[groups], transfer[entries], excess[groups];
+        double row_total[groups], row_excess[groups];
+        ASSERT_EQ(alea_nuc_mg_production_material(&grid, &table, &density, 1, order,
+                      2, 7, seeds[i], total, transfer, excess), ALEA_OK);
+        ASSERT_EQ(alea_nuc_mg_production_first_row(&grid, table, density, order,
+                      2, 7, seeds[i], row_total, first_transfer[i], row_excess), ALEA_OK);
+        ASSERT(row_total[0] == total[0] && row_excess[0] == excess[0] && excess[0] > 0);
+        for (size_t g = 1; g < groups; ++g) {
+            ASSERT(total[g] > 0);
+            ASSERT(row_total[g] == 0 && row_excess[g] == 0);
+        }
+        for (size_t l = 0; l <= order; ++l) {
+            const size_t plane = l * groups * groups;
+            ASSERT(memcmp(transfer + plane, first_transfer[i] + plane,
+                          groups * sizeof(double)) == 0);
+            for (size_t j = groups; j < groups * groups; ++j)
+                ASSERT(first_transfer[i][plane + j] == 0);
+        }
+    }
+    ASSERT(memcmp(first_transfer[0], first_transfer[1], sizeof(first_transfer[0])) != 0);
 }
 
 TEST_MAIN()
