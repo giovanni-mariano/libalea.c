@@ -440,6 +440,46 @@ within that same seed. Each effect uses every required seed or has a
 `null` mean and standard error. A single complete seed gives a mean and a
 `null` standard error.
 
+#### D039d.4 Photon scattering orders
+
+~~~sh
+python3 examples/python/camera_photon_order.py plan/d039d/p7.json \
+    plan/d039d/neutron_p11.json plan/d039d/photon_p9.json build/d039d-photon-order \
+    --ray-count 16384 --sets 8 --seed 9401
+~~~
+
+Every case uses the P9 solver, P9 neutron transfer and P0 prompt
+production. The sweep retains photon scattering planes 0 through the
+requested degree for each order from P0 to P9 and fills the remaining
+planes with zeros. It scores the eight D039d.3 gamma channels and checks
+broadband closure and zero direct gamma counts. The common solver basis
+keeps the transport configuration comparable across photon orders.
+
+Both extensions carry the SHA-256 of the raw P7 master. The photon
+extension holds two 30 × 30 planes in cm⁻¹ for each material, with the
+panel followed by the collimator. To extract planes 8 and 9 from the
+matched full P11 package, load this script with `runpy.run_path` and call
+`make_photon_extension(master_bytes, full_p11)` with the parsed P11 JSON.
+The helper verifies the full package against the P7 master before
+copying the photon planes.
+
+For parallel runs call `run_case(master_bytes, neutron_extension,
+photon_extension, photon_order=5, ray_count=16384, seed=9401)` with parsed
+extension objects. The JSON-serializable attempt records `photon_order`
+separately from the fixed solver `order`. It includes convergence details,
+signed rates and broadband closure residuals. The CLI writes attempts to
+`attempts.jsonl` and channel rows to `rates.csv`.
+
+Pass the collected records to
+`aggregate(attempts, ray_count=16384, seeds=range(9401, 9409))`. The
+`paired_orders` in `summary.json` give candidate-minus-P9 channel means and
+paired standard errors in counts/s, candidate and P9 means, and the
+dimensionless `relative_shift`. The shift divides the mean paired
+difference by the mean P9 rate. An incomplete pair set leaves its
+difference, standard error and relative shift null. A single complete
+pair leaves its standard error null. A zero or negative P9 mean leaves
+the relative shift null.
+
 ### Camera sampling study
 
 The [D039a study](../../examples/python/camera_convergence.py) measures

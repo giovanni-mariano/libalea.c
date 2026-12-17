@@ -2676,3 +2676,104 @@ Keep higher prompt moments available for other data. The P0-to-P7 change
 measures sensitivity to isotropy. It does not determine the lowest
 adequate photon order. Next hold neutron transfer at P9, keep prompt
 production at P0 and vary photon order independently on the same seeds.
+
+## D039d.4 Compare photon orders at fixed neutron transfer
+
+2026-12-17 · Phase 6 · Follows D039d.3
+
+Hold neutron transfer at P9 and prompt production at P0. Keep all P0
+matrices, totals, excess and production budgets unchanged. Use the same
+P9 solver basis (100 real harmonics per group) for every comparison.
+For photon order L from 0 through 9 retain photon transfer planes
+0 through L and zero the higher planes. This isolates truncation of
+photon scattering. The fixed basis also means these runs cannot measure
+a speedup from storing fewer photon harmonics.
+
+The [photon extension](d039d/photon_p9.json) holds only planes 8 and 9
+for the panel and collimator in cm⁻¹. It comes from the same full P11
+package as the [neutron extension](d039d/neutron_p11.json). Both are
+bound to the [P7 master](d039d/p7.json) by its SHA-256 digest.
+Use 16384 chords, seeds 9401–9408, aperture quadrature 16 × 32,
+tolerance 10⁻¹³ and a cap of 500 iterations per stage. The two views
+score 0.1–0.5, 0.5–2, 2–20 and 0.1–20 MeV from the same 10⁶ isotropic
+14.1 MeV source neutrons/s as D039d.3.
+
+### How to read the comparison
+
+For each channel, form the difference D = R(L) − R(9) on each seed
+before averaging. Compare the mean difference and its standard error
+s(D)/√8 with the positive mean P9 rate. Use P9 as a comparison point.
+There is no independent reference for absolute accuracy here.
+
+To illustrate sensitivity to the choice of tolerance, divide
+|mean(D)| + 2 s(D)/√8 by the mean P9 rate. Take the maximum across
+the eight channels, then require that the candidate and every higher
+tested order meet the chosen tolerance. This avoids selecting an
+isolated crossing when changes alternate in sign. Treat the denominator
+as a fixed scale. This screen is a practical comparison for the sampled
+camera. It gives no simultaneous confidence guarantee or bound on errors
+in P9 itself. A missing pair prevents a conclusion for that comparison.
+
+### Reproduce the sweep
+
+```sh
+ALEA_NUM_THREADS=1 python3 examples/python/camera_photon_order.py plan/d039d/p7.json \
+    plan/d039d/neutron_p11.json plan/d039d/photon_p9.json build/d039d-photon-order \
+    --ray-count 16384 --sets 8 --seed 9401
+```
+
+The [example](../examples/python/camera_photon_order.py) assembles the
+two extensions and checks that every retained moment obeys the P0 bound.
+The independent sweep used the original full P11 data with explicit
+group masks and an additional neutron tally. The assembled transfer
+blocks matched the independent inputs exactly for every order. The
+[Python guide](../bindings/python/README.md#d039d4-photon-scattering-orders)
+describes the output columns and extension generator.
+
+### Scope of the reference
+
+The P9 comparison applies to the measured channels. For example, the
+tungsten same-group photon transfer coefficient at 0.1–0.125 MeV is
+3.42212 cm⁻¹ at degree zero. The degree 9 and 11 coefficients in the
+full package are 0.77112 and 0.55916 cm⁻¹. Higher angular moments
+remain appreciable even if a detector rate changes little. A different
+aperture, material or energy window may need a higher order.
+
+### Results
+
+All 80 solves converged. Across the [640 channel scores](d039d/photon/rates.csv)
+the three gamma bands summed to the broadband tally within 3 × 10⁻¹⁴
+counts/s. At fixed seed the broadband neutron control agreed with the
+sum of the D039d.2 P9 neutron rates within 5 × 10⁻¹³ counts/s. For seed
+9402 the example reproduced the independently assembled runs at photon
+P0, P4 and P9, including iteration counts. All [paired statistics](d039d/photon/summary.json)
+were checked separately from the seed differences.
+
+![Photon transfer truncation relative to P9](d039d/photon/order.png)
+
+The minimum tested orders below P9 meeting the illustrative targets
+are shown here. Each column includes both views.
+
+| Target relative to P9 | Broadband only | All eight channels |
+| ---: | ---: | ---: |
+| 2% | P2 | P2 |
+| 1% | P2 | P4 |
+| 0.5% | P4 | P6 |
+| 0.25% | P6 | P8 |
+
+The P9 means for 0.1–20 MeV are 0.85351 and 0.81433 counts/s
+in the upper and lower views. At P2 the worst broadband difference
+including the uncertainty allowance is 0.954%. The upper 0.1–0.5 MeV
+band reaches 1.639% at P2 and limits the choice for every order from
+P2 to P8. At P4 its mean shift is −0.564% with a paired standard error
+of 0.120 percentage points. The resulting 0.804% falls below 1%.
+At P6 the corresponding value falls to 0.444%.
+
+**Decision.** For exploratory studies of this camera at a 1% target
+relative to P9, use P4 photon transfer when scoring the three energy
+bands and P2 for broadband alone. Keep P9 neutron transfer and P0 prompt
+production for these materials. Before relying on the lower orders,
+repeat the selected comparisons at 32768 chords and check the P9
+reference against P11 photon scattering. A separate performance study
+would be needed before changing the solver to use different basis
+sizes for neutrons and photons.

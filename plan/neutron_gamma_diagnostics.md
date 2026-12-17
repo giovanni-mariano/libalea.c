@@ -333,8 +333,12 @@ Use common group data to isolate transport error. Then proceed in this order.
     comparisons and check P11.
 27. D039d.3 isolates [angular effects on gamma counts](d039d/gamma/gamma.png).
     Both neutron and photon transfer matter. The four proxy nuclides
-    emit prompt photons isotropically in these data. Next compare
-    photon orders at fixed P9 neutron transfer and P0 prompt production.
+    emit prompt photons isotropically in these data.
+28. D039d.4 compares [photon orders P0–P9](d039d/photon/order.png)
+    at fixed P9 neutron transfer and P0 prompt production. For the
+    illustrative 1% target relative to photon P9, P2 meets the broadband
+    criterion and P4 covers all eight channels. Next check the selected
+    orders at 32768 chords and compare photon P9 with P11.
 
 The continuous-energy comparison remains necessary to quantify errors from
 the energy groups and reaction data. Full-machine geometry support and
