@@ -10,6 +10,47 @@ The broad external-library tests are optional when their evaluated-data
 libraries are absent. The pinned moderator fixtures are required by
 `make test-thermal-required`.
 
+## Camera materials
+
+The [D038 generator](camera_material.c) condenses neutron production,
+prompt photon production and photoatomic transport for the two-view
+camera. To run transport directly, use the [processed P1 example](../../plan/tokamak_camera_materials.json)
+and the [PyAlea instructions](../../bindings/python/README.md#camera-with-evaluated-group-data).
+
+To regenerate the data, supply a directory containing `Lib80x/xsdir`
+and `eprdata14/eprdata14/xsdir` with their referenced ACE tables.
+The optional targets `make -C tests/nucdata data-endfb80 data-eprdata14`
+download large libraries into `tests/nucdata`. With existing local data,
+set `data_root` below to its absolute directory instead.
+
+From the repository root on Linux, run
+
+```sh
+data_root="$PWD/tests/nucdata"
+make -j4 transport
+make -C tests/nucdata camera_material test-camera-material-cli
+tests/nucdata/camera_material "$data_root" 1 1 > build/camera-materials.json
+python3 examples/python/07_material_camera.py build/camera-materials.json build/material-camera
+```
+
+The two optional integers are Legendre order (0–32) and positive draws
+per quadrature energy for sampled laws. The default is P1 with one draw.
+The neutron library is ENDF/B-VIII.0 Lib80x at room temperature. The
+elemental photon tables are EPRDATA14. The generator records ACE identifiers,
+temperatures, densities, group boundaries, spectra and sampling parameters
+in the JSON. It writes progress to standard error. Generation can take
+several minutes. Reuse the file for subsequent transport calculations.
+
+All coefficients are in cm⁻¹. Transfer arrays use degree, incoming group
+and outgoing group in that order. The prompt block maps neutron groups to
+photon groups. The `excess` terms account for secondary multiplicity in
+each species. They do not increase the attenuation cross section.
+
+Run `make -C tests/nucdata test-camera-material CAMERA_DATA_ROOT="$data_root"`
+to regenerate and check the default data independently of PyAlea.
+
+## Thermal data
+
 The thermal fixture is the NNDC ENDF/B-VII.1 processed thermal-scattering ACE
 archive:
 

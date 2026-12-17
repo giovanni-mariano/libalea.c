@@ -145,6 +145,49 @@ after rebuilding PyAlea and restarting the kernel. The study compares
 the upper neutron channel with an analytic calculation of bore lengths
 and separates disk, angular, spatial and random sampling effects.
 
+### Camera with evaluated group data
+
+With PyAlea and NumPy on the Python path, run this from the repository root.
+
+```sh
+python3 examples/python/07_material_camera.py plan/tokamak_camera_materials.json build/material-camera
+```
+
+The [D038 camera](../../examples/python/07_material_camera.py) uses the
+two views from example 03 with a steel surrogate and tungsten. The
+[material file](../../plan/tokamak_camera_materials.json) contains the
+processed coefficients, so the example does not need the ACE libraries.
+See the [generation instructions](../../tests/nucdata/README.md#camera-materials)
+to rebuild the file. The isotropic source emits one million 14.1 MeV
+neutrons per second uniformly across both halves of the torus.
+
+Read `rates.csv` for direct, scattered and total rates in counts/s for
+each view and species. The scattered gamma signal includes prompt
+neutron-induced photons. The ideal detectors accept all retained groups
+of their species with unit efficiency. The standard errors describe
+variation across independent ray sets. Increase `--sets` and
+`--ray-count` for a sampling study. The default two sets are a smoke test.
+
+`report.json` records the inputs and forward versus adjoint checks.
+Use `pyalea.green_matrix_read` on `camera.grn` to reuse the detector rows.
+For example, compare equal emission from the lower and upper plasma halves.
+
+```python
+import numpy as np
+import pyalea
+
+matrix = pyalea.green_matrix_read("build/material-camera/camera.grn")
+profiles = np.zeros((2, *matrix["direct"].shape[1:]))
+for half in range(2):
+    profiles[half, half, 0] = 1e6 / matrix["volumes"][0, half]
+print(pyalea.green_matrix_fold(matrix, profiles)["mean"])
+```
+
+The columns are upper neutron, upper gamma, lower neutron and lower gamma.
+The first five incident groups are neutrons and the last six are photons.
+
+### Direct response
+
 Use `direct = pyalea.direct_green(system, config)` for the uncollided
 response alone. Supply the same groups, materials, cell assignments,
 meshes and detectors as for `detector_response`, including physical source

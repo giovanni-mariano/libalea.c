@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Giovanni MARIANO
 # SPDX-License-Identifier: MPL-2.0
-"""Smoke-test examples without external nuclear data in a temporary directory.
+"""Smoke-test examples in a temporary directory.
+
+The Python material camera uses plan/tokamak_camera_materials.json.
 
 python3 tools/check_examples.py --lua bin/alea
 PYTHONPATH=<binding package directory> python3 tools/check_examples.py --python
@@ -22,6 +24,8 @@ def main():
     if not args.lua and not args.python:
         parser.error("select --lua and/or --python")
     root = Path(__file__).resolve().parents[1]
+    material_example = "07_material_camera.py"
+    material_check = root / "tests/nucdata/check_camera_material.py"
     failures = []
     with tempfile.TemporaryDirectory(prefix="alea-examples-") as directory:
         env = dict(os.environ, ALEA_EXAMPLE_OUTPUT=directory)
@@ -37,8 +41,19 @@ def main():
                 commands.append((path.name, command))
         if args.python:
             for path in sorted((root / "examples/python").glob("[0-9][0-9]_*.py")):
-                commands.append((path.name, [sys.executable, str(path), directory]))
+                command = [sys.executable, str(path)]
+                if path.name == material_example:
+                    coefficients = str(root / "plan/tokamak_camera_materials.json")
+                    commands.append((material_check.name,
+                                     [sys.executable, str(material_check), coefficients]))
+                    command.extend([coefficients, str(Path(directory) / "materials")])
+                else:
+                    command.append(directory)
+                commands.append((path.name, command))
         for name, command in commands:
+            if name == material_example and material_check.name in failures:
+                print(f"{name}: SKIP (coefficient check failed)", flush=True)
+                continue
             try:
                 result = subprocess.run(command, env=env, capture_output=True,
                                         text=True, timeout=60)

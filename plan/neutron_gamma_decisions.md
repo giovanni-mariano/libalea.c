@@ -1690,3 +1690,114 @@ a length error of max(32 ε R, 2 ε R / μ), capped at the existing coverage
 threshold of 1e-10 R. Here ε is double precision machine epsilon, R is
 the sphere radius and μ is chord length divided by 2R. Interior segments
 retain their original tolerance. The production coverage check is unchanged.
+
+## D038 Use evaluated materials in the two-view camera
+
+2026-12-17 · Phase 6 · Follows D037b
+
+Keep the geometry, source volumes, bores and two apertures of the
+[synthetic camera](../examples/python/03_random_ray_camera.py). Keep its
+original coefficients and regression results available for comparisons.
+The [material camera](../examples/python/07_material_camera.py) changes
+the two material blocks, group grids and energy responses together.
+
+Use a simplified steel panel at 7.9 g/cm³ with Fe-56, Cr-52 and Ni-58 in
+mass fractions 0.70, 0.18 and 0.12. Use W-184 at 19.25 g/cm³ in the
+collimator. A single isotope represents each element for neutron reactions.
+The photoatomic tables use the same elemental number densities. These are
+benchmark assumptions. Actual component compositions, isotope abundances
+and detector efficiencies are required for an installation model.
+
+Represent an isotropic 14.1 MeV D–T source by placing 10⁶ neutrons/s in
+the highest neutron group, uniformly in the torus volume. The two plasma
+halves have volume 3π² cm³ each. Use the same generated macroscopic
+coefficients in both solve directions. Count every accepted crossing of
+the selected species with unit efficiency across retained groups.
+
+| Species | Descending energy edges in MeV |
+| --- | --- |
+| Neutron | 14.2, 14, 10, 5, 1, 0.1 |
+| Photon | 20, 10, 5, 2, 1, 0.5, 0.1 |
+
+Use flat weighting within each group. This first calculation uses P1.
+It resolves a first angular moment but cannot establish convergence for
+forward-peaked fast neutron scattering. The 100 keV lower cutoff removes
+slower neutrons and therefore omits their later capture photons. The
+photon cutoff also removes low-energy secondaries. A zero direct photon
+rate is expected for a neutron-only source.
+
+For each independent chord set, compare the forward rate to the integral
+of direct and collided Green coefficients times source density and
+physical volume. Store the coefficient samples separately. The reported
+standard error measures variation across chord sets at fixed material
+data, mesh and aperture quadrature. It excludes data processing,
+discretization and model uncertainty.
+
+### Data and direct-response checks
+
+The [generated P1 blocks](tokamak_camera_materials.json) use ENDF/B-VIII.0
+Lib80x and EPRDATA14. The [generator](../tests/nucdata/camera_material.c)
+uses one subdivision per incident panel and one draw per quadrature node
+for sampled laws. Seeds 4101, 4102 and 4103 control neutron, prompt photon
+and photoatomic processing respectively. These parameters give a
+reproducible starting point for D039. See the [build instructions](../tests/nucdata/README.md#camera-materials)
+and [transport example](../bindings/python/README.md#camera-with-evaluated-group-data).
+
+Independently integrate each linear interval of the neutron ACE total
+by trapezoids. For the elemental photon tables integrate each nonzero
+log-log interval as a power law and sum the four interaction types.
+Weight by atom density, using the proxy AWR times 1.00866491595 g/mol
+for the molar mass. The largest relative discrepancy across 22 totals
+was below 3 × 10⁻¹⁴. The [package check](../tests/nucdata/check_camera_material.py)
+retains the first-group values and checks the production budgets and
+moment bounds for all groups.
+
+| Material | Neutron total 14–14.2 MeV (cm⁻¹) | Photon total 10–20 MeV (cm⁻¹) |
+| --- | ---: | ---: |
+| Panel | 0.21976410 | 0.24418538 |
+| Collimator | 0.33944720 | 1.03077722 |
+
+Repeat the [D037 bore integral](../examples/python/camera_validation.py)
+using the neutron totals above in the attenuation exponent. Use four
+scrambled Sobol sets of 2²¹ points, seeds 3700–3703. The upper direct
+rate is 31.00795 ± 0.00094 counts/s. With 2 × 4 disk nodes, changing
+the angular quadrature from 8 × 12 to 48 × 64 moves the native rate
+from 30.59494 to 31.00523 counts/s. The latter is 0.0088% below the
+reference. This isolates geometry and attenuation. It does not validate
+the secondary spectrum or multiple scattering.
+
+### Angular truncation
+
+For neutron scattering within the 14–14.2 MeV group, the P1 to P0
+coefficient ratio is 0.955 in the panel and 0.947 in the collimator.
+The linear angular approximation proportional to
+`P0 + 3 μ P1` becomes negative over part of the backward hemisphere.
+Keep the evaluated moments unchanged. Treat these detector rates as a
+numerical benchmark and check angular convergence in D039 before using
+them for a physical prediction.
+
+### Four-channel benchmark
+
+Use the default 48 × 64 angular grid and seeds 9401–9416. The
+[per-seed forward rates](tokamak_camera_material_rates.csv) combine two
+batches of 4 and 12 independent sets. Reproduce the full series with
+
+```sh
+python3 examples/python/07_material_camera.py plan/tokamak_camera_materials.json build/d038 --ray-count 32768 --sets 16
+```
+
+| View and species | Direct (counts/s) | Collided (counts/s) | Total ± sampling SE (counts/s) |
+| --- | ---: | ---: | ---: |
+| Upper neutron | 31.0052 | 1.4262 | 32.4315 ± 0.0178 |
+| Lower neutron | 31.0052 | 1.4048 | 32.4100 ± 0.0207 |
+| Upper gamma | 0 | 0.8461 | 0.8461 ± 0.0099 |
+| Lower gamma | 0 | 0.8342 | 0.8342 ± 0.0112 |
+
+All 64 forward rates agreed with their adjoint folds to within
+9 × 10⁻¹² counts/s. The two views share rays, so compare paired differences.
+The upper minus lower gamma rate was 0.0702 ± 0.0143 counts/s for the
+first four sets and 0.0119 ± 0.0122 counts/s over all sixteen. The neutron
+difference was 0.0214 ± 0.0243 counts/s over all sixteen. Both are within
+one sampling standard error of symmetry. On seeds 9405–9416, refining from
+16 × 32 to 48 × 64 directions changed the mean neutron rates by about
+0.0332 counts/s and gamma rates by about 0.0007 counts/s.

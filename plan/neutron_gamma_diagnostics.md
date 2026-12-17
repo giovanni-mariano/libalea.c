@@ -287,6 +287,15 @@ Use common group data to isolate transport error. Then proceed in this order.
 17. D037b compares equal total emission and equal volumetric emissivity
     in the [spatial Green function notebook](../examples/python/05_plasma_green.ipynb).
     Verify that area and volume integration give identical detector rates.
+18. D038 uses [evaluated nuclear data](../tests/nucdata/camera_material.c)
+    to generate a steel surrogate and tungsten for the
+    [two-view camera](../examples/python/07_material_camera.py). Check
+    attenuation against pointwise data, compare the direct neutron rate
+    with the bore integral and fold each adjoint Green row against the
+    same source used in the forward solve.
+19. D039 will refine the energy groups, angular order and data sampling
+    separately. Track their effect on each channel and distinguish these
+    changes from chord sampling uncertainty.
 
 The continuous-energy comparison remains necessary to quantify errors from
 the energy groups and reaction data. Full-machine geometry support and
