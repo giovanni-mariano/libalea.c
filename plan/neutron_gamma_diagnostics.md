@@ -298,8 +298,12 @@ Use common group data to isolate transport error. Then proceed in this order.
     coefficients, the outgoing spectrum and the four detector rates
     across independent material seeds using common transport rays.
     Keep the flat spectrum and the energy and angular grids fixed.
-    Subsequent work should refine the remaining rows, weighting spectrum,
-    energy groups and angular order separately.
+20. D039b varies the [incident interval and spectrum](tokamak_camera_windows.csv)
+    around 14.1 MeV while retaining the D039a outgoing groups. Compare
+    same-group transfer and [collided rates](tokamak_camera_window_rates.csv).
+    Next split the source group in the transport grid, regenerate all
+    affected neutron and prompt photon data, and compare energy-resolved
+    detector responses. Keep angular order fixed during grid refinement.
 
 The continuous-energy comparison remains necessary to quantify errors from
 the energy groups and reaction data. Full-machine geometry support and

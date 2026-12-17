@@ -162,11 +162,16 @@ static alea_error_t angular_at_energy(const alea_nuc_nuclide_t* nuc,
 }
 
 typedef struct {
+    double low, high;
+} incident_window_t;
+
+typedef struct {
     const alea_nuc_reaction_t** channels;
     size_t count, capacity, samples;
     uint64_t seed, event;
     double* moments;
     bool photoatomic, first_row_only;
+    const incident_window_t* window;
     alea_nuc_secondary_buffer_t buffer;
 } collapse_state_t;
 
@@ -512,8 +517,9 @@ static alea_error_t collapse_scattering_row(const alea_nuc_nuclide_t* nuc,
     double density, double* row, double* total, double* transfer,
     collapse_state_t* state, double* excess) {
     const size_t groups = grid->n_groups;
-    const double upper = grid->bounds[g];
-    double lower = grid->bounds[g+1];
+    const incident_window_t* window = state ? state->window : NULL;
+    const double upper = window ? window->high : grid->bounds[g];
+    double lower = window ? window->low : grid->bounds[g+1];
     const alea_nuc_angular_dist_t* angular = nuc->elastic_angular;
     int a = 0;
     if (angular && angular->n_energies > 1)
@@ -636,6 +642,10 @@ static alea_error_t collapse_material(const alea_nuc_multigroup_t* grid,
     if (groups > SIZE_MAX / sizeof(double) / (order+1) / groups)
         return ALEA_ERR_OVERFLOW;
     if (!valid_bounds(grid)) return ALEA_ERR_INVALID_ARG;
+    const incident_window_t* window = state ? state->window : NULL;
+    if (window && (!isfinite(window->low) || !isfinite(window->high) ||
+        window->low >= window->high || window->low < grid->bounds[1] ||
+        window->high > grid->bounds[0])) return ALEA_ERR_INVALID_ARG;
     const size_t incident_groups = state && state->first_row_only ? 1 : groups;
     size_t entries = (order+1)*groups*groups;
     double* attenuation = alea_nuc_calloc(groups, sizeof(double));
@@ -709,12 +719,14 @@ alea_error_t alea_nuc_mg_scattering_material(const alea_nuc_multigroup_t* grid,
 static alea_error_t production_material(const alea_nuc_multigroup_t* grid,
     const alea_nuc_nuclide_t* const* nuclides, const double* number_densities,
     size_t count, size_t order, size_t subdivisions, size_t samples_per_energy,
-    uint64_t seed, bool first_row_only, double* total, double* transfer, double* excess) {
+    uint64_t seed, bool first_row_only, const incident_window_t* window,
+    double* total, double* transfer, double* excess) {
     if (!excess) return ALEA_ERR_NULL_ARG;
     if (!samples_per_energy || samples_per_energy > UINT32_MAX)
         return ALEA_ERR_INVALID_ARG;
     collapse_state_t state = {
-        .samples = samples_per_energy, .seed = seed, .first_row_only = first_row_only
+        .samples = samples_per_energy, .seed = seed, .first_row_only = first_row_only,
+        .window = window
     };
     return collapse_material(grid, nuclides, number_densities, count, order,
                              subdivisions, total, transfer, &state, excess);
@@ -725,7 +737,7 @@ alea_error_t alea_nuc_mg_production_material(const alea_nuc_multigroup_t* grid,
     size_t count, size_t order, size_t subdivisions, size_t samples_per_energy,
     uint64_t seed, double* total, double* transfer, double* excess) {
     return production_material(grid, nuclides, number_densities, count, order, subdivisions,
-                               samples_per_energy, seed, false, total, transfer, excess);
+                               samples_per_energy, seed, false, NULL, total, transfer, excess);
 }
 
 alea_error_t alea_nuc_mg_production_first_row(const alea_nuc_multigroup_t* grid,
@@ -733,7 +745,16 @@ alea_error_t alea_nuc_mg_production_first_row(const alea_nuc_multigroup_t* grid,
     size_t subdivisions, size_t samples_per_energy, uint64_t seed,
     double* total, double* transfer, double* excess) {
     return production_material(grid, &nuclide, &number_density, 1, order, subdivisions,
-                               samples_per_energy, seed, true, total, transfer, excess);
+                               samples_per_energy, seed, true, NULL, total, transfer, excess);
+}
+
+alea_error_t alea_nuc_mg_production_window(const alea_nuc_multigroup_t* grid,
+    double low, double high, const alea_nuc_nuclide_t* nuclide, double number_density,
+    size_t order, size_t subdivisions, size_t samples_per_energy, uint64_t seed,
+    double* total, double* transfer, double* excess) {
+    const incident_window_t window = {.low = low, .high = high};
+    return production_material(grid, &nuclide, &number_density, 1, order, subdivisions,
+                               samples_per_energy, seed, true, &window, total, transfer, excess);
 }
 
 alea_error_t alea_nuc_mg_photon_material(const alea_nuc_multigroup_t* grid,

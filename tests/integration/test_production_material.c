@@ -228,10 +228,17 @@ TEST(production_first_row_matches_seeded_full_collapse) {
     for (size_t i = 0; i < sizeof(seeds) / sizeof(*seeds); ++i) {
         double total[groups], transfer[entries], excess[groups];
         double row_total[groups], row_excess[groups];
+        double window_total[groups], window_transfer[entries], window_excess[groups];
         ASSERT_EQ(alea_nuc_mg_production_material(&grid, &table, &density, 1, order,
                       2, 7, seeds[i], total, transfer, excess), ALEA_OK);
         ASSERT_EQ(alea_nuc_mg_production_first_row(&grid, table, density, order,
                       2, 7, seeds[i], row_total, first_transfer[i], row_excess), ALEA_OK);
+        ASSERT_EQ(alea_nuc_mg_production_window(&grid, bounds[1], bounds[0], table,
+                      density, order, 2, 7, seeds[i],
+                      window_total, window_transfer, window_excess), ALEA_OK);
+        ASSERT(memcmp(window_total, row_total, sizeof(window_total)) == 0);
+        ASSERT(memcmp(window_transfer, first_transfer[i], sizeof(window_transfer)) == 0);
+        ASSERT(memcmp(window_excess, row_excess, sizeof(window_excess)) == 0);
         ASSERT(row_total[0] == total[0] && row_excess[0] == excess[0] && excess[0] > 0);
         for (size_t g = 1; g < groups; ++g) {
             ASSERT(total[g] > 0);
@@ -246,6 +253,69 @@ TEST(production_first_row_matches_seeded_full_collapse) {
         }
     }
     ASSERT(memcmp(first_transfer[0], first_transfer[1], sizeof(first_transfer[0])) != 0);
+}
+
+TEST(production_window_normalizes_incident_spectrum_and_keeps_outgoing_grid) {
+    enum { groups = 3, order = 1, entries = (order + 1) * groups * groups };
+    double bounds[] = {6, 4, 2, 0};
+    const alea_nuc_multigroup_t grid = {
+        .n_groups = groups, .bounds = bounds, .spectrum = rising_spectrum
+    };
+    double total_xs[] = {1, 1, 1, 3}, reaction_xs[] = {0, 2};
+    alea_nuc_energy_dist_t level = {.law = ALEA_NUC_ELAW_LEVEL, .level_Q = 0.8};
+    alea_nuc_reaction_t reaction = {
+        .mt = 16, .ty = 2, .threshold_index = 3, .n_energies = 2,
+        .xs = reaction_xs, .energy = &level
+    };
+    alea_nuc_nuclide_t target = scatterer;
+    target.sigma_total = total_xs;
+    target.n_reactions = 1;
+    target.reactions = &reaction;
+    const double density = 0.25;
+    double total[groups], transfer[entries], excess[groups];
+    ASSERT_EQ(alea_nuc_mg_production_window(&grid, 4.5, 5.5, &target, density,
+                  order, 2, 7, 42, total, transfer, excess), ALEA_OK);
+
+    /* With phi(E) = E and xs(E) = E - 4, the window fluence is 5.
+     * The outgoing line 0.8 E crosses 4 MeV at E = 5 MeV. The integrals
+     * of phi * xs below and above this split are 43/24 and 79/24. */
+    const double expected[entries] = {2 * density * 79 / 120, 2 * density * 43 / 120};
+    ASSERT(isfinite(total[0]) && isfinite(excess[0]));
+    ASSERT_NEAR(total[0], density * (1 + 61.0 / 60), 1e-12);
+    ASSERT_NEAR(excess[0], density * 61 / 60, 1e-12);
+    for (size_t g = 1; g < groups; ++g)
+        ASSERT(total[g] == 0 && excess[g] == 0);
+    for (size_t i = 0; i < entries; ++i) {
+        ASSERT(isfinite(transfer[i]));
+        ASSERT_NEAR(transfer[i], expected[i], 1e-12);
+    }
+}
+
+TEST(production_window_rejection_preserves_all_outputs) {
+    enum { groups = 2, order = 1, entries = (order + 1) * groups * groups };
+    double bounds[] = {6, 4, 0};
+    const alea_nuc_multigroup_t grid = {
+        .n_groups = groups, .bounds = bounds, .spectrum = rising_spectrum
+    };
+    const double windows[][2] = {
+        {NAN, 5}, {5, NAN}, {-INFINITY, 5}, {5, INFINITY},
+        {5, 5}, {5.5, 5}, {3.5, 5}, {5, 6.5}, {2, 4}
+    };
+    const double original_total[groups] = {-1, -2};
+    const double original_transfer[entries] = {-3, -4, -5, -6, -7, -8, -9, -10};
+    const double original_excess[groups] = {-11, -12};
+    for (size_t i = 0; i < sizeof(windows) / sizeof(windows[0]); ++i) {
+        double total[groups], transfer[entries], excess[groups];
+        memcpy(total, original_total, sizeof(total));
+        memcpy(transfer, original_transfer, sizeof(transfer));
+        memcpy(excess, original_excess, sizeof(excess));
+        ASSERT_EQ(alea_nuc_mg_production_window(&grid, windows[i][0], windows[i][1],
+                      &hydrogen, 0.125, order, 2, 7, 42, total, transfer, excess),
+                  ALEA_ERR_INVALID_ARG);
+        ASSERT(memcmp(total, original_total, sizeof(total)) == 0);
+        ASSERT(memcmp(transfer, original_transfer, sizeof(transfer)) == 0);
+        ASSERT(memcmp(excess, original_excess, sizeof(excess)) == 0);
+    }
 }
 
 TEST_MAIN()

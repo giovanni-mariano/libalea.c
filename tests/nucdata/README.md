@@ -75,6 +75,39 @@ To run the forward camera sweep without installing ACE data, use the
 [saved rows](../../plan/tokamak_camera_rows.csv) and the
 [PyAlea instructions](../../bindings/python/README.md#camera-sampling-study).
 
+### D039b incident windows
+
+After building `camera_rows` as above, generate the window sweep with
+
+```sh
+tests/nucdata/camera_rows "$data_root" --windows > build/camera-windows.csv
+```
+
+The incident windows are centered at 14.1 MeV. The five outgoing groups
+keep the D039a edges of 14.2, 14, 10, 5, 1 and 0.1 MeV.
+
+| Width (MeV) | Low (MeV) | High (MeV) |
+| --- | --- | --- |
+| 0.2 | 14.0 | 14.2 |
+| 0.1 | 14.05 | 14.15 |
+| 0.05 | 14.075 | 14.125 |
+
+Each window uses flat weighting and Gaussian weighting
+`exp(-0.5 * ((E - 14.1) / 0.03)^2)` with fixed sigma 0.03 MeV. The collapse
+normalizes by the fluence within the incident window. Both spectra use
+1024 draws per quadrature node and the same seeds at each width (4102–4109
+for Fe-56 and 5102–5109 for W-184). The isotope number densities are those
+of D039a.
+
+The CSV header is `isotope,width_mev,spectrum,draws,seed,outgoing,total,excess,p0,p1`.
+The `spectrum` field is `flat` or `gaussian`. The `outgoing` field is the
+zero-based outgoing group index. All four coefficients are in cm⁻¹.
+`total` is attenuation and `excess` accounts for neutron multiplication.
+Both describe the incident window and repeat across its five outgoing
+records. The `p0` and `p1` moments apply to the individual outgoing group.
+The 0.2 MeV flat moments reproduce the D039a 1024-draw moments for the
+corresponding isotope, seed and outgoing group.
+
 ## Thermal data
 
 The thermal fixture is the NNDC ENDF/B-VII.1 processed thermal-scattering ACE

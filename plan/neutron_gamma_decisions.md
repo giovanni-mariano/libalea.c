@@ -1908,3 +1908,71 @@ Keep the D038 fixture and production defaults unchanged. Prioritize more
 independent ray sets for absolute camera rates. Other incident groups,
 other constituents, higher angular moments and the choice of weighting
 spectrum still need separate checks.
+
+## D039b Vary the incident spectrum around 14.1 MeV
+
+2026-12-17 · Phase 6 · Follows D039a
+
+Separate the energy range used to average an incident row from the
+boundaries used to score outgoing neutrons. The private window routine
+integrates each coefficient times the spectrum over the chosen interval
+and divides by the integrated spectrum there. A constant weight cancels.
+Changing the shape within the interval can redistribute outgoing neutrons.
+
+Use [the window sweep](../tests/nucdata/README.md#d039b-incident-windows)
+with the eight D039a seed pairs and 1024 draws. Center each interval on
+14.1 MeV. Compare flat weighting with a Gaussian of standard deviation
+30 keV truncated to each interval. This illustrative width is a sensitivity
+parameter. The actual plasma spectrum and the flux in the metal can differ.
+Leave the five outgoing bins and the P1 transport model unchanged.
+
+### Same-group transfer
+
+Each entry gives the mean coefficient in cm⁻¹ for scattering into
+14–14.2 MeV, computed from the [480 records](tokamak_camera_windows.csv).
+
+| Width (keV) | Weight | Fe-56 P0 | Fe-56 P1 | W-184 P0 | W-184 P1 |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 200 | Flat | 0.052441 | 0.050061 | 0.172079 | 0.162914 |
+| 200 | Gaussian | 0.057747 | 0.055069 | 0.177152 | 0.167414 |
+| 100 | Flat | 0.057994 | 0.055307 | 0.177586 | 0.167701 |
+| 100 | Gaussian | 0.058284 | 0.055565 | 0.177310 | 0.167500 |
+| 50 | Flat | 0.058664 | 0.055902 | 0.176912 | 0.167237 |
+| 50 | Gaussian | 0.058680 | 0.055916 | 0.176857 | 0.167196 |
+
+At 200 keV the Gaussian raises same-group P0 by 10.12% for Fe-56 and
+2.95% for W-184. The retained P0 sums change by less than 0.03%.
+At 50 keV the two weights agree within 0.04% on same-group P0. Small
+differences at that scale need quadrature checks. An eight-subdivision
+spot check with four draws per node changed same-group P0 by up to 0.055%.
+
+The 200 keV flat case reproduces all 80 D039a outgoing records at 1024
+draws. Independent trapezoidal integration of the piecewise linear ACE
+totals on 200001 points per interval agrees within 10⁻¹⁴ relative.
+Neither isotope has an interior total cross-section knot in the original
+interval. The symmetric weights give the same total at every width.
+
+### Camera sensitivity
+
+For each case, average each isotope's eight transfer rows before transport.
+Use the D039a [row replacement](../examples/python/camera_convergence.py)
+with those means and the seed 4101 reference. Preserve all other terms,
+including excess and prompt production. Run four forward solves per case
+with 8192 chords and seeds 9401–9404. Subtract the direct rates from D039a.
+The [per-seed results](tokamak_camera_window_rates.csv) are in counts/s.
+
+| Width (keV) | Weight | Upper neutron | Upper gamma | Lower neutron | Lower gamma |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 200 | Flat | 1.823751 | 0.889429 | 1.570607 | 0.786890 |
+| 200 | Gaussian | 1.822383 | 0.889842 | 1.569651 | 0.787277 |
+| 100 | Flat | 1.823734 | 0.889724 | 1.570586 | 0.787153 |
+| 100 | Gaussian | 1.823170 | 0.889727 | 1.570198 | 0.787160 |
+| 50 | Flat | 1.823738 | 0.889680 | 1.570591 | 0.787113 |
+| 50 | Gaussian | 1.823586 | 0.889680 | 1.570487 | 0.787114 |
+
+The largest mean shift relative to 200 keV flat weighting is 0.0751%
+or less. These detectors count all groups of each species equally.
+The shifts include sampling noise and only probe two transfer rows.
+They give no bound on energy-resolved responses or full-grid errors.
+Keep the defaults unchanged. Next refine both incident and outgoing
+groups together and score the neutron spectrum at the detector.

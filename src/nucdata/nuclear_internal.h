@@ -171,6 +171,14 @@ alea_error_t alea_nuc_mg_production_first_row(const alea_nuc_multigroup_t* grid,
     size_t subdivisions, size_t samples_per_energy, uint64_t seed,
     double* total, double* transfer, double* excess);
 
+/* Collapse and normalize the first row over the finite incident interval
+ * [low, high] in MeV, with bounds[1] <= low < high <= bounds[0]. The outgoing
+ * grid, output layout, and error behavior match the full first-row collapse. */
+alea_error_t alea_nuc_mg_production_window(const alea_nuc_multigroup_t* grid,
+    double low, double high, const alea_nuc_nuclide_t* nuclide, double number_density,
+    size_t order, size_t subdivisions, size_t samples_per_energy, uint64_t seed,
+    double* total, double* transfer, double* excess);
+
 #define ALEA_NUC_ELECTRON_REST_MEV 0.51099895069
 alea_error_t alea_nuc_mg_photoatomic_project(
     const alea_nuc_nuclide_t* element, double energy, const double xs[4],
