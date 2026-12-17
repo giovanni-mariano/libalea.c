@@ -9,6 +9,11 @@ import math
 import sys
 
 
+FINE_NEUTRON_EDGES = [
+    14.2, 14.175, 14.15, 14.125, 14.075, 14.05, 14.025, 14, 13, 12, 11, 10,
+    8.75, 7.5, 6.25, 5, 4, 3, 2, 1, 0.75, 0.5, 0.375, 0.25, 0.1,
+]
+FINE_PHOTON_UPPER_EDGES = [20, 15, 10, 8.75, 7.5, 6.25, 5, 4, 3, 2.5, 2, 1.5, 1, 0.75]
 GRIDS = {
     "coarse": ([14.2, 14, 10, 5, 1, 0.1], [20, 10, 5, 2, 1, 0.5, 0.1], 0),
     "intermediate": (
@@ -16,12 +21,8 @@ GRIDS = {
         [20, 10, 7.5, 5, 3, 2, 1, 0.5, 0.1],
         1,
     ),
-    "fine": (
-        [14.2, 14.175, 14.15, 14.125, 14.075, 14.05, 14.025, 14, 13, 12, 11, 10,
-         8.75, 7.5, 6.25, 5, 4, 3, 2, 1, 0.75, 0.5, 0.375, 0.25, 0.1],
-        [20, 15, 10, 8.75, 7.5, 6.25, 5, 4, 3, 2.5, 2, 1.5, 1, 0.75, 0.5, 0.3, 0.1],
-        3,
-    ),
+    "fine": (FINE_NEUTRON_EDGES, FINE_PHOTON_UPPER_EDGES + [0.5, 0.3, 0.1], 3),
+    "low16": (FINE_NEUTRON_EDGES, FINE_PHOTON_UPPER_EDGES + [i / 40 for i in range(20, 3, -1)], 3),
 }
 FIRST_GROUP_TOTALS = {
     # Independent integration over the first D038 group for each species.

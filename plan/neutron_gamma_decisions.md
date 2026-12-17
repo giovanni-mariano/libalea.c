@@ -2152,3 +2152,92 @@ Keep 0.3 MeV as a boundary in future camera studies. Further subdivide
 comparison measures sensitivity to averaging within this interval. It
 does not establish the accuracy of the fine spectrum or include photons
 below 0.1 MeV.
+
+## D039c.2 Refine the photon grid below 0.5 MeV
+
+2026-12-17 · Phase 6 · Follows D039c.1
+
+Keep the 24 D039c neutron groups, both neutron material blocks, 14 higher
+photon groups and P1 angular order fixed. The [master](d039c/photon_grid/master.json)
+uses the [low16 grid](../tests/nucdata/README.md#camera-materials) with 16
+photon groups at 25 keV spacing from 0.1 to 0.5 MeV. Use the same seeds
+as D039c, four draws per sampled law at each quadrature node and 1024
+for neutron production in the source group.
+
+Derive the four coarser grids from this same package so that all five
+calculations share the sampled data. Sum outgoing columns, then average
+incident rows by interval width, for every retained moment. This matches
+the flat collapse weights. Apply the same incident averages to photon
+totals and excess and the outgoing sums to prompt production transfers.
+The resulting two-group case differs from the original D039c fine run
+because its photoatomic samples come from the new master.
+
+The adaptive grid starts with the 0.3 MeV split. Repeatedly halve the
+interval with the largest ratio of maximum to minimum tungsten total
+among its constituent master groups. Keep the higher energy interval
+on ties. The resulting edges are 0.5, 0.4, 0.35, 0.3, 0.25, 0.2, 0.15,
+0.125 and 0.1 MeV. A separate power-law integration of the EPRDATA14
+cross sections reproduced the 32 low-energy attenuation coefficients
+for the two materials within 5 × 10⁻¹⁵ relative.
+
+### Paired camera results
+
+Run the [Python comparison](../examples/python/camera_photon_grid.py)
+from the repository root with PyAlea and NumPy installed.
+
+```sh
+python3 examples/python/camera_photon_grid.py plan/d039c/photon_grid/master.json build/d039c-grid
+```
+
+All grids use the same four seeds 9401–9404, 4096 chords per seed and
+16 × 32 aperture directions. Each view records the 0.1–0.3 and 0.3–0.5 MeV
+photon rates separately. Sum these two channels within each seed before
+computing the [paired differences and standard errors](d039c/photon_grid/paired.json).
+Each [per-seed record](d039c/photon_grid/rates.csv) includes scattered
+Green coefficients in counts per emitted source neutron for each half
+of the torus. Multiply their sum by 500000 neutrons/s to recover the
+forward rate. Direct photon counts are zero.
+
+![Photon grid sensitivity](d039c/photon_grid/convergence.png)
+
+The means below integrate 0.1–0.5 MeV in counts/s. Times and peak
+resident memory describe separate concurrent Python processes with one
+transport thread each. The timing includes four combined solves per grid.
+
+| Low groups | All photon groups | Upper | Lower | Solve (s) | Peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2 | 16 | 0.104940 | 0.100185 | 68.7 | 42.4 |
+| 4 | 18 | 0.116928 | 0.111650 | 70.4 | 42.4 |
+| 8 | 22 | 0.119270 | 0.113862 | 74.9 | 42.2 |
+| 8 adaptive | 22 | 0.119282 | 0.113882 | 74.2 | 41.6 |
+| 16 | 30 | 0.119569 | 0.114145 | 81.2 | 39.7 |
+
+All 80 forward rates agree with their adjoint folds within 8 × 10⁻¹⁵
+counts/s. At eight uniform groups the largest relative change from 16
+in the mean Green coefficients is 0.82%, compared with 1.08% for the
+adaptive grid. The adaptive grid's small advantage on the combined
+rate arises from cancellation between the two bands.
+
+### Additional checks and choice of grid
+
+The [forward-only checks](d039c/photon_grid/crosscheck.csv) independently
+score both sub-bands and their union. They include two sensitivity checks.
+
+* Regenerate only photoatomic coefficients with [128 draws](d039c/photon_grid/high.json)
+  and compare coarsenings of that package. The eight uniform groups differ
+  from sixteen by at most 0.68% in the lower band and 0.04% in the upper
+  band. The corresponding adaptive differences reach 0.96% and 0.13%.
+* For a separate verification, process 32 equal intervals of 12.5 keV
+  below 0.5 MeV using the same four draws and seeds. Keep all other
+  boundaries fixed. Derive 16 groups from this 32-group package before
+  comparing with its full resolution. The change is at most 0.055% in
+  the combined rates and 0.15% in either measured band. The 32-group
+  package was an independent forward check outside the main CLI.
+
+Use **eight uniform 50 keV intervals** for exploratory calculations on
+this camera and retain **sixteen 25 keV intervals** for reference studies.
+The adaptive criterion prioritizes variation in the tungsten total.
+It does not account for the photon spectrum or the detector response.
+Keep production defaults unchanged. These differences measure energy
+resolution for this P1 model and detector. They exclude angular truncation,
+the 100 keV cutoff and uncertainty in the physical material model.

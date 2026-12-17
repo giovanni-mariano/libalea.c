@@ -246,6 +246,48 @@ number of pairs. For one pair, the standard error is `null`. Repeat the
 command with the same fine package, seed and run settings to replay the
 comparison.
 
+#### D039c.2 Low-energy photon grids
+
+```sh
+python3 examples/python/camera_photon_grid.py plan/d039c/photon_grid/master.json build/d039c-grid \
+    --sets 4 --ray-count 4096 --seed 9401
+```
+
+By default the script runs all five grids. Use `--grid 2`, `4`, `8`, `16` or
+`adaptive8` to select one. The labels give the number of photon groups from
+0.1 to 0.5 MeV. The P1 master uses flat collapse spectra, the 24 D039c fine
+neutron groups, the same photon edges above 0.5 MeV, and 16 equal photon
+intervals with edges `i / 40` MeV for integer `i` from 20 down to 4. The
+reference study uses D039c material seeds 4101, 4102 and 4103, four draws per
+energy node and 1024 draws for neutron production in the source group.
+Independent realizations can supply other unsigned 64-bit material seeds and
+positive 32-bit draw counts. Omit `source_neutron_samples` when the source
+group uses the same sampling as the other neutron groups.
+
+The uniform grids retain the 0.3 MeV edge. `adaptive8` starts with that edge
+and bisects the interval with the largest range of log tungsten total cross
+section until there are eight intervals. Ties go to the higher-energy
+interval. Coarsening averages incident photon coefficients by interval width
+and sums outgoing photon coefficients in the prompt and photon transfer
+blocks. Both angular moments, all neutron coefficients and total prompt
+production are preserved.
+
+The script uses the two D039c.1 views with 16 × 32 directions and scores
+0.1–0.3 and 0.3–0.5 MeV photons in each view. It checks zero direct response
+and forward–adjoint agreement for every measurement and seed.
+`rates.csv` records the forward rate in counts/s and the two scattered Green
+coefficients for the 14.1 MeV source group, in counts per emitted neutron.
+Multiply each coefficient by its half's emission rate in
+`summary.json` and sum the two products to replay a bin rate.
+
+`summary.json` records the master hash and material provenance, selected
+edges, transport settings, reciprocity residuals and solve wall time. On
+Linux and macOS it includes peak process RSS in bytes. When all grids run,
+it reports mean grid-minus-16 differences and standard errors for the
+0.1–0.5 MeV totals in each view and for their sum. Each total and difference
+is formed within one shared chord set before estimating the standard error.
+One set gives a `null` standard error.
+
 ### Camera sampling study
 
 The [D039a study](../../examples/python/camera_convergence.py) measures

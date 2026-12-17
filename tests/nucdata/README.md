@@ -36,7 +36,7 @@ python3 examples/python/07_material_camera.py build/camera-materials.json build/
 The generator accepts the following positional arguments.
 
 ```text
-camera_material DATA_ROOT [order [samples [coarse|intermediate|fine [source_samples]]]]
+camera_material DATA_ROOT [order [samples [coarse|intermediate|fine|low16 [source_samples]]]]
 ```
 
 `order` is the Legendre order (0–32). `samples` is the number of draws
@@ -49,6 +49,11 @@ Each grid uses flat weighting within every group and a 0.1 MeV lower cutoff.
 | `coarse` | 5 | 6 | 0 | 14–14.2 |
 | `intermediate` | 12 | 8 | 1 | 14.05–14.15 |
 | `fine` | 24 | 16 | 3 | 14.075–14.125 |
+| `low16` | 24 | 30 | 3 | 14.075–14.125 |
+
+D039c.2 uses `low16`. It keeps the fine neutron grid and the photon
+edges above 0.5 MeV. The sixteen equal photon intervals from 0.5 down to
+0.1 MeV have edges `i / 40` MeV for integer `i` from 20 down to 4.
 
 Supply `source_samples` after the grid name to change the draw count for
 neutron production in the source group. Its range is the same as
@@ -78,6 +83,13 @@ package, run
 ```sh
 tests/nucdata/camera_material "$data_root" 1 4 fine 1024 > build/camera-materials-fine.json
 python3 tests/nucdata/check_camera_material.py build/camera-materials-fine.json --grid fine --source-samples 1024
+```
+
+For D039c.2, use the same sampling settings and select `low16`.
+
+```sh
+tests/nucdata/camera_material "$data_root" 1 4 low16 1024 > build/camera-materials-low16.json
+python3 tests/nucdata/check_camera_material.py build/camera-materials-low16.json --grid low16 --source-samples 1024
 ```
 
 ## Camera neutron transfer sampling

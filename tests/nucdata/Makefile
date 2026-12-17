@@ -311,7 +311,8 @@ test-camera-material-cli: $(CAMERA_MATERIAL)
 	@set -eu; work=$$(mktemp -d); trap 'rm -rf "$$work"' EXIT; \
 	output="$$work/output"; errors="$$work/errors"; \
 	for args in '33' '1 0' '1 -1' '1 4294967296' '1 1 unknown' '1 1 FINE' \
-	            '1 1 fine 0' '1 1 fine -1' '1 1 fine 4294967296' '1 1 fine 1x' '1 1 fine 1 extra'; do \
+	            '1 1 fine 0' '1 1 fine -1' '1 1 fine 4294967296' '1 1 fine 1x' '1 1 fine 1 extra' \
+	            '1 4 low16 0' '1 4 low16 4294967296'; do \
 		if "$(abspath $(CAMERA_MATERIAL))" "$$work" $$args >"$$output" 2>"$$errors"; then exit 1; fi; \
 		test ! -s "$$output"; \
 		grep -q '^Usage:' "$$errors"; \
@@ -319,6 +320,9 @@ test-camera-material-cli: $(CAMERA_MATERIAL)
 	if "$(abspath $(CAMERA_MATERIAL))" "$$work" 1 1 "" >"$$output" 2>"$$errors"; then exit 1; fi; \
 	test ! -s "$$output"; \
 	grep -q '^Usage:' "$$errors"; \
+	if "$(abspath $(CAMERA_MATERIAL))" "$$work" 1 4 low16 1024 >"$$output" 2>"$$errors"; then exit 1; fi; \
+	test ! -s "$$output"; \
+	grep -Fq "cannot load ACE directory $$work/Lib80x/xsdir" "$$errors"; \
 	if "$(abspath $(CAMERA_MATERIAL))" "$$output" >"$$output" 2>/dev/null; then exit 1; fi; \
 	test ! -s "$$output"
 

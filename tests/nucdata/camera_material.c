@@ -30,16 +30,26 @@ static const double fine_neutrons[] = {
     14.2, 14.175, 14.15, 14.125, 14.075, 14.05, 14.025, 14, 13, 12, 11, 10,
     8.75, 7.5, 6.25, 5, 4, 3, 2, 1, 0.75, 0.5, 0.375, 0.25, 0.1
 };
+#define FINE_PHOTON_UPPER_EDGES 20, 15, 10, 8.75, 7.5, 6.25, 5, 4, 3, 2.5, 2, 1.5, 1, 0.75
 static const double fine_photons[] = {
-    20, 15, 10, 8.75, 7.5, 6.25, 5, 4, 3, 2.5, 2, 1.5, 1, 0.75, 0.5, 0.3, 0.1
+    FINE_PHOTON_UPPER_EDGES, 0.5, 0.3, 0.1
 };
+static const double low16_photons[] = {
+    FINE_PHOTON_UPPER_EDGES,
+    20 / 40.0, 19 / 40.0, 18 / 40.0, 17 / 40.0, 16 / 40.0, 15 / 40.0,
+    14 / 40.0, 13 / 40.0, 12 / 40.0, 11 / 40.0, 10 / 40.0, 9 / 40.0,
+    8 / 40.0, 7 / 40.0, 6 / 40.0, 5 / 40.0, 4 / 40.0
+};
+#undef FINE_PHOTON_UPPER_EDGES
 static const grid_t grids[] = {
     {"coarse", coarse_neutrons, coarse_photons,
      ARRAY_LEN(coarse_neutrons) - 1, ARRAY_LEN(coarse_photons) - 1},
     {"intermediate", intermediate_neutrons, intermediate_photons,
      ARRAY_LEN(intermediate_neutrons) - 1, ARRAY_LEN(intermediate_photons) - 1},
     {"fine", fine_neutrons, fine_photons,
-     ARRAY_LEN(fine_neutrons) - 1, ARRAY_LEN(fine_photons) - 1}
+     ARRAY_LEN(fine_neutrons) - 1, ARRAY_LEN(fine_photons) - 1},
+    {"low16", fine_neutrons, low16_photons,
+     ARRAY_LEN(fine_neutrons) - 1, ARRAY_LEN(low16_photons) - 1}
 };
 
 static const double source_neutron_energy = 14.1;
@@ -281,7 +291,7 @@ int main(int argc, char** argv) {
         (argc > 2 && (!parse_size(argv[2], &order) || order > MAX_ORDER)) ||
         (argc > 3 && (!parse_size(argv[3], &samples) || !samples || samples > UINT32_MAX)) ||
         (argc > 5 && (!parse_size(argv[5], &source_samples) || !source_samples || source_samples > UINT32_MAX))) {
-        fprintf(stderr, "Usage: %s DATA_ROOT [order [samples [coarse|intermediate|fine [source_samples]]]]\n"
+        fprintf(stderr, "Usage: %s DATA_ROOT [order [samples [coarse|intermediate|fine|low16 [source_samples]]]]\n"
                 "  order 0..%d, samples and source_samples 1..%" PRIu32 "\n"
                 "  defaults P1, 1 draw, coarse\n"
                 "  source_samples overrides neutron production draws in the source group\n",

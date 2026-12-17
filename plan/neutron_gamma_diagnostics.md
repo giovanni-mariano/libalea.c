@@ -311,6 +311,10 @@ Use common group data to isolate transport error. Then proceed in this order.
     with identical neutron data, four paired chord sets and three
     photon material realizations. Check the panel and collimator
     separately before choosing the next low-energy photon grid.
+23. D039c.2 compares [uniform and adaptive photon grids](d039c/photon_grid/convergence.png)
+    below 0.5 MeV using the same 24 neutron groups. Use eight uniform
+    intervals for exploratory camera studies and sixteen for reference
+    comparisons. Keep the energy grid fixed when varying angular order.
 
 The continuous-energy comparison remains necessary to quantify errors from
 the energy groups and reaction data. Full-machine geometry support and
