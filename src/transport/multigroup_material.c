@@ -112,7 +112,8 @@ static bool pack_transfer_row(const double* input, size_t input_plane,
 }
 
 static bool pack_coupled_material(const alea_mg_coupled_t* model,
-    const alea_mg_coupled_material_t* material, double* storage) {
+    const alea_mg_angular_config_t* config, const alea_mg_coupled_material_t* material,
+    double* storage) {
     if (!material->neutron.total || !material->neutron.transfer ||
         !material->photon.total || !material->photon.transfer ||
         (material->prompt_production == NULL) != (material->prompt_transfer == NULL))
@@ -128,6 +129,7 @@ static bool pack_coupled_material(const alea_mg_coupled_t* model,
         const alea_mg_material_t* diagonal = neutron ? &material->neutron : &material->photon;
         size_t first = neutron ? 0 : neutrons;
         size_t width = neutron ? neutrons : photons;
+        size_t order = neutron ? config->neutron_order : config->photon_order;
         size_t incident = g - first;
         double total = diagonal->total[incident];
         double extra = optional_coefficient(neutron ? material->neutron_excess :
@@ -144,11 +146,11 @@ static bool pack_coupled_material(const alea_mg_coupled_t* model,
         double row_sum = 0.0;
         double* packed_row = transfer + g*groups;
         if (!pack_transfer_row(diagonal->transfer + incident*width, width*width,
-                packed_row + first, plane, width, model->order, total + extra, &row_sum))
+                packed_row + first, plane, width, order, total + extra, &row_sum))
             return false;
         if (neutron && material->prompt_transfer &&
             !pack_transfer_row(material->prompt_transfer + incident*photons, neutrons*photons,
-                packed_row + neutrons, plane, photons, model->order, production, &row_sum))
+                packed_row + neutrons, plane, photons, config->prompt_order, production, &row_sum))
             return false;
     }
     return true;
@@ -172,12 +174,14 @@ static alea_error_t coupled_dimensions(size_t neutron_groups, size_t photon_grou
     return ALEA_OK;
 }
 
-alea_error_t alea_mg_coupled_create(size_t neutron_groups, size_t photon_groups,
-    size_t order, const alea_mg_coupled_material_t* materials, size_t material_count,
-    const size_t* region_material, size_t region_count, alea_mg_coupled_t** out) {
-    if (!out) return ALEA_ERR_NULL_ARG;
-    *out = NULL;
-    if (!region_material || (material_count && !materials)) return ALEA_ERR_NULL_ARG;
+static size_t larger_order(size_t a, size_t b) {
+    return a > b ? a : b;
+}
+
+static alea_error_t create_coupled(size_t neutron_groups, size_t photon_groups, size_t order,
+    const alea_mg_angular_config_t* config, const alea_mg_coupled_material_t* materials,
+    size_t material_count, const size_t* region_material, size_t region_count,
+    alea_mg_coupled_t** out) {
     size_t material_values;
     alea_error_t err = coupled_dimensions(neutron_groups, photon_groups, order,
         material_count, region_count, &material_values);
@@ -194,6 +198,15 @@ alea_error_t alea_mg_coupled_create(size_t neutron_groups, size_t photon_groups,
     model->neutron_groups = neutron_groups;
     model->photon_groups = photon_groups;
     model->order = order;
+    size_t neutron_order = larger_order(config->neutron_order, config->prompt_order);
+    size_t photon_order = larger_order(config->photon_order, config->prompt_order);
+    model->solver = config->solver;
+    if (model->solver == ALEA_MG_SOLVER_AUTO)
+        model->solver = neutron_order != photon_order ? ALEA_MG_SOLVER_COMPACT : ALEA_MG_SOLVER_CLASSIC;
+    if (model->solver == ALEA_MG_SOLVER_CLASSIC)
+        neutron_order = photon_order = order;
+    model->neutron_moments = (neutron_order + 1)*(neutron_order + 1);
+    model->photon_moments = (photon_order + 1)*(photon_order + 1);
     model->region_count = region_count;
     model->cell_count = region_count;
     model->regions = calloc(region_count, sizeof(*model->regions));
@@ -206,7 +219,7 @@ alea_error_t alea_mg_coupled_create(size_t neutron_groups, size_t photon_groups,
     }
 
     for (size_t m = 0; m < material_count; ++m) {
-        if (!pack_coupled_material(model, &materials[m], model->storage + m*material_values)) {
+        if (!pack_coupled_material(model, config, &materials[m], model->storage + m*material_values)) {
             alea_mg_coupled_destroy(model);
             return ALEA_ERR_INVALID_ARG;
         }
@@ -290,31 +303,29 @@ static const double* copy_cuts(double* storage, size_t* offset, const double* cu
     return destination;
 }
 
-static alea_error_t create_partitioned(size_t neutron_groups, size_t photon_groups,
-    size_t order, const alea_mg_coupled_material_t* materials, size_t material_count,
-    const size_t* cell_material, const alea_mg_source_mesh_t* meshes,
+static alea_error_t create_partitioned(size_t neutron_groups, size_t photon_groups, size_t order,
+    const alea_mg_angular_config_t* config, const alea_mg_coupled_material_t* materials,
+    size_t material_count, const size_t* cell_material, const alea_mg_source_mesh_t* meshes,
     const alea_mg_refinement_box_t* boxes, size_t cell_count, alea_mg_coupled_t** out) {
-    if (!out) return ALEA_ERR_NULL_ARG;
-    *out = NULL;
-    if (!cell_material || !meshes || (material_count && !materials)) return ALEA_ERR_NULL_ARG;
-
     alea_error_t err = coupled_dimensions(neutron_groups, photon_groups, order,
         material_count, cell_count, NULL);
     if (err != ALEA_OK) return err;
     if (cell_count > SIZE_MAX/sizeof(*meshes) || (boxes && cell_count > SIZE_MAX/sizeof(*boxes)))
         return ALEA_ERR_OVERFLOW;
 
+    const alea_mg_source_mesh_t unsplit = {0};
     size_t region_count = 0, cut_count = 0;
     for (size_t c = 0; c < cell_count; ++c) {
+        const alea_mg_source_mesh_t* mesh = meshes ? &meshes[c] : &unsplit;
         size_t count;
         if (boxes && active_box(&boxes[c])) {
-            if (meshes[c].cut_count) return ALEA_ERR_INVALID_ARG;
+            if (mesh->cut_count) return ALEA_ERR_INVALID_ARG;
             if (!alea_mg_box_region_count(&boxes[c], &count)) return ALEA_ERR_OVERFLOW;
             for (size_t axis = 0; axis < 3; ++axis)
                 if (!add_cuts(&cut_count, boxes[c].cut_count[axis])) return ALEA_ERR_OVERFLOW;
         } else {
-            if (!add_cuts(&cut_count, meshes[c].cut_count)) return ALEA_ERR_OVERFLOW;
-            count = meshes[c].cut_count + 1;
+            if (!add_cuts(&cut_count, mesh->cut_count)) return ALEA_ERR_OVERFLOW;
+            count = mesh->cut_count + 1;
         }
         if (count > SIZE_MAX - region_count) return ALEA_ERR_OVERFLOW;
         region_count += count;
@@ -328,7 +339,7 @@ static alea_error_t create_partitioned(size_t neutron_groups, size_t photon_grou
         if (index != SIZE_MAX && index >= material_count) return ALEA_ERR_INVALID_ARG;
         if (boxes && active_box(&boxes[c])) {
             if (!valid_refinement_box(&boxes[c])) return ALEA_ERR_INVALID_ARG;
-        } else if (!valid_source_mesh(&meshes[c])) {
+        } else if (meshes && !valid_source_mesh(&meshes[c])) {
             return ALEA_ERR_INVALID_ARG;
         }
     }
@@ -342,7 +353,7 @@ static alea_error_t create_partitioned(size_t neutron_groups, size_t photon_grou
     }
     size_t region = 0;
     for (size_t c = 0; c < cell_count; ++c) {
-        size_t count = meshes[c].cut_count + 1;
+        size_t count = meshes ? meshes[c].cut_count + 1 : 1;
         if (boxes && active_box(&boxes[c])) alea_mg_box_region_count(&boxes[c], &count);
         first_region[c] = region;
         for (size_t i = 0; i < count; ++i)
@@ -350,7 +361,7 @@ static alea_error_t create_partitioned(size_t neutron_groups, size_t photon_grou
     }
 
     alea_mg_coupled_t* model;
-    err = alea_mg_coupled_create(neutron_groups, photon_groups, order, materials,
+    err = create_coupled(neutron_groups, photon_groups, order, config, materials,
         material_count, region_material, region_count, &model);
     free(region_material);
     if (err != ALEA_OK) {
@@ -358,6 +369,7 @@ static alea_error_t create_partitioned(size_t neutron_groups, size_t photon_grou
         return err;
     }
 
+    /* A zero-cut mesh maps an unsplit cell through first_region after any earlier splits. */
     model->meshes = calloc(cell_count, sizeof(*model->meshes));
     model->first_region = first_region;
     if (boxes) model->boxes = calloc(cell_count, sizeof(*model->boxes));
@@ -376,7 +388,7 @@ static alea_error_t create_partitioned(size_t neutron_groups, size_t photon_grou
                 model->boxes[c].cuts[axis] = count
                     ? copy_cuts(model->cuts, &offset, boxes[c].cuts[axis], count) : NULL;
             }
-        } else if (meshes[c].cut_count) {
+        } else if (meshes && meshes[c].cut_count) {
             model->meshes[c] = meshes[c];
             model->meshes[c].cuts = copy_cuts(model->cuts, &offset, meshes[c].cuts, meshes[c].cut_count);
         }
@@ -385,28 +397,71 @@ static alea_error_t create_partitioned(size_t neutron_groups, size_t photon_grou
     return ALEA_OK;
 }
 
+alea_error_t alea_mg_coupled_create_configured(size_t neutron_groups, size_t photon_groups,
+    const alea_mg_angular_config_t* config,
+    const alea_mg_coupled_material_t* materials, size_t material_count,
+    const size_t* cell_material, const alea_mg_source_mesh_t* meshes,
+    const alea_mg_refinement_box_t* boxes, size_t cell_count, alea_mg_coupled_t** out) {
+    if (!out) return ALEA_ERR_NULL_ARG;
+    *out = NULL;
+    if (!config || !cell_material || (material_count && !materials)) return ALEA_ERR_NULL_ARG;
+    if (config->solver != ALEA_MG_SOLVER_CLASSIC && config->solver != ALEA_MG_SOLVER_COMPACT &&
+        config->solver != ALEA_MG_SOLVER_AUTO) return ALEA_ERR_INVALID_ARG;
+
+    size_t order = larger_order(config->prompt_order,
+        larger_order(config->neutron_order, config->photon_order));
+    if (meshes || boxes)
+        return create_partitioned(neutron_groups, photon_groups, order, config, materials,
+            material_count, cell_material, meshes, boxes, cell_count, out);
+    return create_coupled(neutron_groups, photon_groups, order, config, materials,
+        material_count, cell_material, cell_count, out);
+}
+
+alea_error_t alea_mg_coupled_create(size_t neutron_groups, size_t photon_groups,
+    size_t order, const alea_mg_coupled_material_t* materials, size_t material_count,
+    const size_t* region_material, size_t region_count, alea_mg_coupled_t** out) {
+    const alea_mg_angular_config_t config = {order, order, order, ALEA_MG_SOLVER_CLASSIC};
+    return alea_mg_coupled_create_configured(neutron_groups, photon_groups, &config, materials,
+        material_count, region_material, NULL, NULL, region_count, out);
+}
+
 alea_error_t alea_mg_coupled_create_meshed(size_t neutron_groups, size_t photon_groups,
     size_t order, const alea_mg_coupled_material_t* materials, size_t material_count,
     const size_t* cell_material, const alea_mg_source_mesh_t* meshes,
     size_t cell_count, alea_mg_coupled_t** out) {
-    return create_partitioned(neutron_groups, photon_groups, order, materials, material_count,
-        cell_material, meshes, NULL, cell_count, out);
+    if (!meshes) {
+        if (out) *out = NULL;
+        return ALEA_ERR_NULL_ARG;
+    }
+    const alea_mg_angular_config_t config = {order, order, order, ALEA_MG_SOLVER_CLASSIC};
+    return alea_mg_coupled_create_configured(neutron_groups, photon_groups, &config, materials,
+        material_count, cell_material, meshes, NULL, cell_count, out);
 }
 
 alea_error_t alea_mg_coupled_create_refined(size_t neutron_groups, size_t photon_groups,
     size_t order, const alea_mg_coupled_material_t* materials, size_t material_count,
     const size_t* cell_material, const alea_mg_source_mesh_t* meshes,
     const alea_mg_refinement_box_t* boxes, size_t cell_count, alea_mg_coupled_t** out) {
-    if (!boxes) {
+    if (!meshes || !boxes) {
         if (out) *out = NULL;
         return ALEA_ERR_NULL_ARG;
     }
-    return create_partitioned(neutron_groups, photon_groups, order, materials, material_count,
-        cell_material, meshes, boxes, cell_count, out);
+    const alea_mg_angular_config_t config = {order, order, order, ALEA_MG_SOLVER_CLASSIC};
+    return alea_mg_coupled_create_configured(neutron_groups, photon_groups, &config, materials,
+        material_count, cell_material, meshes, boxes, cell_count, out);
 }
 
 size_t alea_mg_coupled_region_count(const alea_mg_coupled_t* model) {
     return model ? model->region_count : 0;
+}
+
+alea_mg_solver_t alea_mg_coupled_solver(const alea_mg_coupled_t* model) {
+    return model ? model->solver : ALEA_MG_SOLVER_CLASSIC;
+}
+
+size_t alea_mg_coupled_moments_per_region(const alea_mg_coupled_t* model) {
+    return model ? model->neutron_groups*model->neutron_moments +
+        model->photon_groups*model->photon_moments : 0;
 }
 
 alea_error_t alea_mg_coupled_set_ray_focus(alea_mg_coupled_t* model,

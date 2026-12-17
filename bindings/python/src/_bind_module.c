@@ -626,12 +626,13 @@ static PyObject* mod_enable_logging(PyObject* self, PyObject* Py_UNUSED(ignored)
 static PyMethodDef mod_methods[] = {
     {"detector_response", (PyCFunction)mod_detector_response, METH_VARARGS | METH_KEYWORDS,
      "detector_response(system, config) -> dict\n\n"
-     "Run coupled Random Ray detector solves. Raises RuntimeError on nonconvergence."},
+     "Run coupled Random Ray detector solves. Raises RuntimeError on nonconvergence.\n"
+     "Accepts angular_orders and options.solver and reports resolved storage when supplied."},
     {"direct_green", (PyCFunction)mod_direct_green, METH_VARARGS | METH_KEYWORDS,
      "direct_green(system, config) -> ndarray\n\n"
      "Trace uncollided aperture response [detector, region, group] in counts per emitted particle.\n"
-     "Use detector_response geometry and detector fields with physical volumes. "
-     "Random Ray options, focus and source are ignored."},
+     "Use detector_response geometry, angular orders and detector fields with physical volumes. "
+     "If options is supplied, only options.solver is read. Focus and source are ignored."},
     {"green_matrix_read", (PyCFunction)mod_green_matrix_read, METH_VARARGS | METH_KEYWORDS,
      "green_matrix_read(path, max_bytes=0) -> dict\n\nRead an ALEAGRN1 matrix. Zero selects the 2 GiB limit."},
     {"green_matrix_write", (PyCFunction)mod_green_matrix_write, METH_VARARGS | METH_KEYWORDS,

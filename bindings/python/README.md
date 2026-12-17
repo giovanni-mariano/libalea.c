@@ -545,12 +545,13 @@ statistics. Use `--jobs 1` for serial execution.
 
 Use `direct = pyalea.direct_green(system, config)` for the uncollided
 response alone. Supply the same groups, materials, cell assignments,
-meshes and detectors as for `detector_response`, including physical source
-volumes. The result is a NumPy array indexed by detector, region and
+meshes, angular orders and detectors as for `detector_response`, including
+physical source volumes. The result is a NumPy array indexed by detector, region and
 emitted group in counts per emitted particle. Zero-volume regions score
-zero. This calculation uses deterministic aperture quadrature and ignores
-the source, solve mode, random track options, focus and contribution
-settings. Scattering and secondary production require the full solver.
+zero. This calculation uses deterministic aperture quadrature. The `options`
+dictionary is optional here, and values such as `None` are treated as omitted.
+When a dictionary is supplied, only its `solver` entry is read.
+Scattering and secondary production require the full solver.
 
 The initial solve of the command-line camera also compares the absorption sensitivity from the
 contribution map with two forward perturbations using identical chords.
@@ -600,29 +601,40 @@ Only compute a percentage for a positive detector rate.
 Use a flat `System` with transmissive surfaces and explicit vacuum cells
 throughout the traced domain. Keep the system and input buffers unchanged
 during the call. Supply a dictionary to `detector_response(system, config)`.
-Let N and P denote neutron and photon group counts, G = N + P, L the
-Legendre order, R the number of source regions, and T the detector count.
+Let N and P denote neutron and photon group counts, G = N + P, R the number
+of source regions, and T the detector count.
 All lengths are in cm. Neutron groups precede photon groups.
 
 | Key | Contents |
 |---|---|
 | `mode` | `"combined"` (default), `"forward"` or `"adjoint"` |
-| `neutron_groups`, `photon_groups`, `order` | Positive group counts and optional Legendre order, default 0 |
+| `neutron_groups`, `photon_groups`, `order` | Positive group counts and optional common Legendre order, default 0 |
+| `angular_orders` | Optional dictionary of separate Legendre orders. All three keys `neutron`, `photon` and `prompt` are required. If `order` is also supplied, it must equal their maximum. |
 | `materials` | List of macroscopic coefficient dictionaries, in 1/cm |
 | `cell_material` | One zero-based index into that list per cell in internal cell order, −1 for vacuum |
 | `meshes` | Optional list in cell order. Each entry is `None` or a dictionary with `kind`, increasing `cuts` and optional `center`. Kinds are `x`, `y`, `z`, `sphere` and `cylinder_z`. Regions follow cell order then increasing mesh coordinate. |
-| `options` | Sampling sphere `radius`, optional `center`, `ray_count`, `seed`, `max_iterations` and `tolerance` |
+| `options` | Sampling sphere `radius`, optional `center`, `ray_count`, `seed`, `max_iterations`, `tolerance` and optional `solver` |
 | `focus` | Optional sampling sphere with `center`, `radius` and a chord `fraction` strictly between 0 and 1 |
 | `detectors` | List of aperture and response dictionaries |
 | `source` | Isotropic emission density [R,G] in particles/(cm³ s) for forward and combined modes |
 
+Each Legendre order is an integer from 0 to 32. For example,
+`angular_orders=dict(neutron=9, photon=4, prompt=0)` takes 10 neutron
+transfer planes, 5 photon transfer planes and 1 prompt production plane.
 For each species supply `neutron_total` or `photon_total` with one entry
 per group and `neutron_transfer` or `photon_transfer` with shape
-[L+1, incoming group, outgoing group]. Keep the leading dimension for
+[L+1, incoming group, outgoing group], where L is that block's order.
+Keep the leading dimension for
 isotropic scattering. Use forward transfer matrices even for adjoint
 solves. For coupled production include both `prompt_production` [N] and
-`prompt_transfer` [L+1,N,P]. Optional `neutron_excess` and `photon_excess`
-default to zero.
+`prompt_transfer` [L+1,N,P] using the prompt order. Optional
+`neutron_excess` and `photon_excess` default to zero.
+
+Set `options["solver"]` to `"classic"`, `"compact"` or `"auto"`. Classic
+is the default and stores moments through the largest order for every group.
+Compact stores moments through the larger of each species' scattering order
+and the prompt order. A group stored through order L uses (L+1)² real
+moments per region. Auto selects Compact when it reduces that total.
 
 Each detector has a disk `center`, scene-facing `normal`, `radius`,
 acceptance cosine `mu_min`, quadrature counts `radial_bins`,
@@ -638,6 +650,12 @@ excludes a source column. Passive regions still participate in transport.
 | `forward` | `rates` [T] in counts/s |
 | `adjoint` | `direct` and `scattered` [T,R,G] in counts per emitted particle |
 | `combined` | Both sets of outputs and optional maps |
+
+When `angular_orders` or `options["solver"]` is supplied, the result also
+includes the resolved `solver` (`"classic"` or `"compact"`) and
+`moments_per_region`, the harmonic coefficient count summed over groups.
+Iteration counts and residuals can differ between solvers for the same
+physical inputs.
 
 Each result includes `reports`, one dictionary per detector with
 `forward` and `adjoint` entries. Unused directions are `None`. A selected

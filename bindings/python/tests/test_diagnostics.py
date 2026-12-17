@@ -118,9 +118,150 @@ def test_focused_p1_prompt_planes_and_green_fold():
     assert rate == pytest.approx(result["rates"][0], rel=1e-10)
 
 
+def _mixed_orders():
+    system, config = _coupled()
+    material = config["materials"][0]
+    config["materials"] = [dict(
+        material,
+        neutron_transfer=material["neutron_transfer"] + [
+            [[.015, .01], [0, -.01]], [[.005, -.002], [0, .003]],
+        ],
+        prompt_transfer=material["prompt_transfer"] + [[[.012], [-.003]]],
+    )]
+    config["angular_orders"] = dict(neutron=3, photon=1, prompt=2)
+    del config["order"]
+    config["options"] = dict(config["options"], tolerance=1e-13, max_iterations=200)
+    config["source"] = [[1., .2, .3], [.2, .1, .4]]
+    config["detectors"].append(dict(config["detectors"][0], response=[1, .5, 0]))
+    return system, config
+
+
+def _padded_orders(config):
+    padded = {key: value for key, value in config.items() if key != "angular_orders"}
+    padded["order"] = order = max(config["angular_orders"].values())
+    material = config["materials"][0]
+    padded["materials"] = [dict(material)]
+    for species in ("neutron", "photon", "prompt"):
+        key = f"{species}_transfer"
+        planes = np.asarray(material[key])
+        padded["materials"][0][key] = np.pad(planes, ((0, order+1-len(planes)), (0, 0), (0, 0)))
+    return padded
+
+
+@pytest.mark.parametrize("mode", ["forward", "adjoint", "combined"])
+def test_mixed_orders_match_padded_classic(mode):
+    system, config = _mixed_orders()
+    config["mode"] = mode
+    if mode == "combined":
+        config.update(contribution=True, planes=[dict(center=[0, 0, 0], normal=[1, 0, 0])])
+    expected = pyalea.detector_response(system, _padded_orders(config))
+    assert "solver" not in expected and "moments_per_region" not in expected
+    for solver, resolved, moments in [
+        (None, "classic", 48), ("classic", "classic", 48),
+        ("compact", "compact", 41), ("auto", "compact", 41),
+    ]:
+        run = dict(config)
+        if solver is not None:
+            run.update(order=3, options=dict(config["options"], solver=solver))
+        result = pyalea.detector_response(system, run)
+        assert result["solver"] == resolved
+        assert result["moments_per_region"] == moments
+        assert set(result) == set(expected) | {"solver", "moments_per_region"}
+        _assert_reports(result, forward=mode != "adjoint", adjoint=mode != "forward")
+        for key in expected.keys() - {"reports"}:
+            np.testing.assert_allclose(result[key], expected[key], rtol=1e-10, atol=1e-12)
+        if mode == "combined":
+            assert np.any(result["crossings"] > 0) and np.any(result["contribution"] > 0)
+            volumes = np.asarray([d["volumes"] for d in config["detectors"]])
+            folded = np.sum((result["direct"] + result["scattered"]) * config["source"] *
+                            volumes[:, :, None], axis=(1, 2))
+            np.testing.assert_allclose(folded, result["rates"], rtol=1e-10, atol=1e-12)
+
+
+def test_compact_current_and_interface_crossings_match_classic():
+    system, config = _mixed_orders()
+    config.update(current=True, sides=[[-1, 1]])
+    expected = pyalea.detector_response(system, config)
+    result = pyalea.detector_response(system, dict(config, options=dict(config["options"], solver="compact")))
+    _assert_reports(result)
+    for key in ("current", "crossings"):
+        assert np.any(result[key])
+        np.testing.assert_allclose(result[key], expected[key], rtol=1e-10, atol=1e-12)
+
+
+def test_explicit_solver_with_legacy_order_and_auto_without_savings():
+    system, config = _coupled()
+    expected = pyalea.detector_response(system, config)
+    for solver in ("classic", "compact", "auto"):
+        result = pyalea.detector_response(system, dict(config, options=dict(config["options"], solver=solver)))
+        assert result["solver"] == ("classic" if solver == "auto" else solver)
+        assert result["moments_per_region"] == 12
+        _assert_reports(result)
+        for key in ("rates", "direct", "scattered", "multiplication"):
+            np.testing.assert_allclose(result[key], expected[key], rtol=1e-10, atol=1e-12)
+
+
+def test_direct_green_mixed_orders_with_optional_options():
+    system, config = _mixed_orders()
+    config.pop("options")
+    expected = pyalea.direct_green(system, _padded_orders(config))
+    np.testing.assert_array_equal(pyalea.direct_green(system, config), expected)
+    for options in (None, "compact", []):
+        result = pyalea.direct_green(system, dict(config, options=options))
+        np.testing.assert_array_equal(result, expected)
+    for solver in ("classic", "compact", "auto"):
+        result = pyalea.direct_green(system, dict(config, options=dict(solver=solver)))
+        np.testing.assert_array_equal(result, expected)
+        assert result.flags.owndata
+
+
+@pytest.mark.parametrize("solve", [pyalea.detector_response, pyalea.direct_green])
+def test_invalid_angular_configuration(solve):
+    system, config = _mixed_orders()
+    orders = config["angular_orders"]
+    for changes, error, match in [
+        (dict(angular_orders=None), TypeError, "angular_orders"),
+        (dict(angular_orders=dict(neutron=3, photon=1)), KeyError, "prompt"),
+        (dict(angular_orders=dict(orders, photon=True)), TypeError, "photon"),
+        (dict(angular_orders=dict(orders, neutron=33)), ValueError, "neutron"),
+        (dict(angular_orders=dict(orders, prompt=-1)), OverflowError, "negative"),
+        (dict(order=2), ValueError, "maximum of angular_orders"),
+        (dict(options=dict(config["options"], solver=None)), TypeError, "solver"),
+        (dict(options=dict(config["options"], solver="compact\0")), ValueError, "solver"),
+    ]:
+        with pytest.raises(error, match=match):
+            solve(system, dict(config, **changes))
+    for key in ("neutron_transfer", "photon_transfer", "prompt_transfer"):
+        material = config["materials"][0]
+        wrong_planes = material[key][:-1] if key == "neutron_transfer" else material[key] + material[key][:1]
+        with pytest.raises(ValueError, match=key):
+            solve(system, dict(config, materials=[dict(material, **{key: wrong_planes})]))
+
+
+def test_angular_configuration_survives_python_coercion_side_effects():
+    system, config = _mixed_orders()
+    config["options"]["solver"] = "compact"
+    expected = pyalea.detector_response(system, config)
+
+    class NeutronOrder:
+        def __index__(self):
+            config["angular_orders"].clear()
+            config["options"].clear()
+            system.reset()
+            return 3
+
+    config["angular_orders"]["neutron"] = NeutronOrder()
+    result = pyalea.detector_response(system, config)
+    assert system.cell_count == 0
+    assert result["solver"] == expected["solver"]
+    assert result["moments_per_region"] == expected["moments_per_region"]
+    np.testing.assert_array_equal(result["rates"], expected["rates"])
+
+
 @pytest.mark.parametrize("changes, error", [
     (dict(neutron_groups=0), ValueError), (dict(photon_groups=2.5), TypeError),
     (dict(neutron_groups=2**64), OverflowError), (dict(order=33), ValueError),
+    (dict(options=None), TypeError),
     (dict(cell_material=[]), ValueError), (dict(cell_material=[0]), ValueError),
     (dict(cell_material=[-2]), ValueError), (dict(cell_material=[-1.0]), TypeError),
     (dict(meshes=[]), ValueError), (dict(meshes=[dict(kind="xy", cuts=[0])]), ValueError),

@@ -6,7 +6,7 @@
 #include "aperture_quadrature.h"
 #include "characteristic.h"
 #include "characteristic_product.h"
-#include "random_ray_internal.h"
+#include "paired_sweep.h"
 #include "coupled_internal.h"
 #include "random_ray_basis.h"
 #include "characteristic_geometry.h"
@@ -50,6 +50,7 @@ typedef struct {
     const alea_direct_problem_t* detector;
     const alea_random_ray_options_t* sphere;
     size_t order;
+    alea_rr_layout_t layout;
     double* direct;
     alea_contributon_scores_t scores;
     alea_detector_result_t* result;
@@ -68,16 +69,18 @@ static alea_error_t score_ray(const detector_run_t* run, const double* direction
     double weight, aperture_segment_t* segments, size_t count,
     const double* forward_source, double* detector_moments, const alea_plane_replay_t* plane_replay) {
     const alea_direct_problem_t* p = run->detector;
-    const size_t moments = (run->order+1)*(run->order+1);
     double basis[(ALEA_RANDOM_RAY_MAX_ORDER+1)*(ALEA_RANDOM_RAY_MAX_ORDER+1)];
     /* Aperture rays travel opposite to the incident particle. */
     const double physical[] = {-direction[0], -direction[1], -direction[2]};
-    alea_rr_basis(physical, run->order, basis);
+    const bool angular = forward_source || detector_moments;
+    if (angular) alea_rr_basis(physical, run->order, basis);
     const alea_contributon_scores_t* scores = &run->scores;
     const bool volume_score = scores->scalar || scores->tallies.current;
     const bool paired = volume_score || scores->tallies.surface_count || scores->plane_count;
     const bool importance_needed = run->direct || detector_moments || paired;
     for (size_t g = 0; g < p->n_groups; ++g) {
+        const size_t moments = angular ? alea_rr_moments(&run->layout, g) : 0;
+        const size_t offset = angular ? alea_rr_offset(&run->layout, g) : 0;
         double incident = weight * p->response[g];
         if (importance_needed) {
             double importance = incident;
@@ -91,8 +94,9 @@ static alea_error_t score_ray(const detector_run_t* run, const double* direction
                 importance = segment.outgoing;
                 if (run->direct && p->volumes[r] > 0) run->direct[index] += segment.integral;
                 if (detector_moments) {
+                    double* coefficients = detector_moments + r*run->layout.stride + offset;
                     for (size_t m = 0; m < moments; ++m)
-                        detector_moments[index*moments + m] += segment.integral * basis[m];
+                        coefficients[m] += segment.integral * basis[m];
                 }
             }
         }
@@ -107,8 +111,8 @@ static alea_error_t score_ray(const detector_run_t* run, const double* direction
             size_t index = r*p->n_groups + g;
             const double* total = p->materials[r].total;
             double sigma = total ? total[g] : 0;
-            double source = alea_rr_directional(forward_source + index*moments,
-                                                basis, moments);
+            const double* coefficients = forward_source + r*run->layout.stride + offset;
+            double source = alea_rr_directional(coefficients, basis, moments);
             if (volume_score) {
                 const double product = alea_characteristic_product(flux, source,
                     segments[j].adjoint_in, 0, sigma, segments[j].length);
@@ -315,12 +319,12 @@ static alea_error_t solve_detector_set(const alea_rr_tracks_t* tracks,
     const bool with_adjoint = set->mode != ALEA_RR_FORWARD;
     const bool paired = set->contribution || set->tallies || set->plane_count;
     const size_t field_count = (size_t)with_forward + with_adjoint + paired;
-    const size_t neutrons = set->model ? set->model->neutron_groups : 0;
     const size_t groups = problem->n_groups, regions = problem->region_count;
-    const size_t moments = (problem->order+1)*(problem->order+1);
+    const alea_rr_layout_t layout = alea_rr_layout(problem, set->model);
+    if (!layout.stride || regions > SIZE_MAX / sizeof(double) / layout.stride / field_count)
+        return ALEA_ERR_OVERFLOW;
     const size_t count = regions * groups;
-    if (count > SIZE_MAX / sizeof(double) / moments / field_count) return ALEA_ERR_OVERFLOW;
-    const size_t entries = count * moments;
+    const size_t entries = regions * layout.stride;
     double* fields = malloc(field_count * entries * sizeof(double));
     double* volumes = malloc(regions * sizeof(double));
     double* flux = malloc(count * sizeof(double));
@@ -338,9 +342,9 @@ static alea_error_t solve_detector_set(const alea_rr_tracks_t* tracks,
     double* adjoint = paired ? detector + entries : NULL;
     if (with_forward) {
         alea_random_ray_result_t report = {0};
-        error = alea_rr_iterate_coupled(tracks, problem, options->max_iterations,
+        error = alea_rr_iterate_model(tracks, problem, options->max_iterations,
             options->tolerance, flux, volumes, &report, NULL, forward,
-            set->excess, set->multiplication, neutrons);
+            set->excess, set->multiplication, set->model);
         for (size_t i = 0; i < set->count; ++i) set->results[i].forward = report;
         if (error != ALEA_OK || !report.converged) goto done;
     } else {
@@ -379,7 +383,7 @@ static alea_error_t solve_detector_set(const alea_rr_tracks_t* tracks,
         }
         const detector_run_t run = {
             .sys = set->sys, .model = set->model, .sphere = options, .order = problem->order,
-            .detector = &p, .result = &set->results[i],
+            .detector = &p, .result = &set->results[i], .layout = layout,
             .direct = with_adjoint ? set->direct + offset : NULL,
             .scores = scores
         };
@@ -391,16 +395,19 @@ static alea_error_t solve_detector_set(const alea_rr_tracks_t* tracks,
             /* With H the track sweep and K the scattering operator, the
              * collided importance z solves z = H^dagger K^dagger (detector + z).
              * Use the same sampled volume inner product as the forward projection. */
-            for (size_t j = 0; j < entries; ++j) {
-                detector[j] /= volumes[j / (groups * moments)];
-                if (!isfinite(detector[j])) {
-                    error = ALEA_ERR_OVERFLOW;
-                    goto done;
+            for (size_t r = 0; r < regions; ++r) {
+                double* coefficients = detector + r*layout.stride;
+                for (size_t m = 0; m < layout.stride; ++m) {
+                    coefficients[m] /= volumes[r];
+                    if (!isfinite(coefficients[m])) {
+                        error = ALEA_ERR_OVERFLOW;
+                        goto done;
+                    }
                 }
             }
-            error = alea_rr_iterate_coupled(tracks, &reverse, options->max_iterations,
+            error = alea_rr_iterate_model(tracks, &reverse, options->max_iterations,
                 options->tolerance, flux, volumes, &run.result->adjoint, detector, adjoint,
-                NULL, NULL, neutrons);
+                NULL, NULL, set->model);
             if (error != ALEA_OK || !run.result->adjoint.converged) goto done;
             for (size_t j = 0; j < count; ++j) {
                 const size_t r = j / groups;
@@ -412,10 +419,8 @@ static alea_error_t solve_detector_set(const alea_rr_tracks_t* tracks,
                 set->scattered[offset+j] = value;
             }
         }
-        if (set->tallies || set->plane_count)
-            error = alea_rr_pair_scores(tracks, problem, forward, adjoint, &scores);
-        else if (scores.scalar)
-            error = alea_rr_pair(tracks, problem, forward, adjoint, scores.scalar);
+        if (paired)
+            error = alea_rr_pair_scores_layout(tracks, problem, &layout, forward, adjoint, &scores);
         if (error != ALEA_OK) goto done;
         ++set->completed;
     }

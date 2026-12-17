@@ -1,0 +1,300 @@
+{
+  "passed": true,
+  "inputs": {
+    "master": {
+      "path": "plan/d039d/p7.json",
+      "sha256": "fd93b0646deb0b52edfe483e460b1d38fbbf244dca5f50fe56ab009eea649578"
+    },
+    "neutron_extension": {
+      "path": "plan/d039d/neutron_p11.json",
+      "sha256": "b5cd5898e9cd8074ffddc2e8a2b64e87e8d25f14ba7015dfac6c32fcc510db70"
+    },
+    "photon_extension": {
+      "path": "plan/d039d/photon_p11.json",
+      "sha256": "c7919dd273a4ed6125f0e81623c6226817a06fa06526c41c8501718b4fc0125f"
+    }
+  },
+  "libalea": "0.1.0",
+  "platform": "linux",
+  "alea_num_threads": "1",
+  "angular_orders": {
+    "neutron": 9,
+    "photon": 4,
+    "prompt": 0
+  },
+  "ray_count": 16384,
+  "seeds": [
+    9401,
+    9402,
+    9403
+  ],
+  "tolerance": 1e-13,
+  "source_energy_mev": 14.1,
+  "source_emission_per_s": 1000000.0,
+  "cosine_bins": 16,
+  "direction_azimuths": 32,
+  "max_iterations": 500,
+  "timing_scope": "detector_response wall time in a fresh process",
+  "memory_scope": "whole worker peak RSS and theoretical bytes for one double-precision moment field",
+  "rate_rtol": 1e-10,
+  "rate_atol_counts_per_s": 1e-12,
+  "channels": [
+    {
+      "view": "upper",
+      "species": "photon",
+      "low_mev": 0.1,
+      "high_mev": 0.5
+    },
+    {
+      "view": "upper",
+      "species": "photon",
+      "low_mev": 0.5,
+      "high_mev": 2
+    },
+    {
+      "view": "upper",
+      "species": "photon",
+      "low_mev": 2,
+      "high_mev": 20
+    },
+    {
+      "view": "upper",
+      "species": "photon",
+      "low_mev": 0.1,
+      "high_mev": 20
+    },
+    {
+      "view": "lower",
+      "species": "photon",
+      "low_mev": 0.1,
+      "high_mev": 0.5
+    },
+    {
+      "view": "lower",
+      "species": "photon",
+      "low_mev": 0.5,
+      "high_mev": 2
+    },
+    {
+      "view": "lower",
+      "species": "photon",
+      "low_mev": 2,
+      "high_mev": 20
+    },
+    {
+      "view": "lower",
+      "species": "photon",
+      "low_mev": 0.1,
+      "high_mev": 20
+    }
+  ],
+  "attempts": [
+    {
+      "requested_solver": "classic",
+      "seed": 9401,
+      "ray_count": 16384,
+      "status": "ok",
+      "regions": 75,
+      "expected_moments_per_region": 5400,
+      "theoretical_moment_field_bytes": 3240000,
+      "elapsed_seconds": 26.844458943989594,
+      "solver": "classic",
+      "moments_per_region": 5400,
+      "iterations": 48,
+      "residual": 7.340083906994779e-14,
+      "rates_counts_per_s": [
+        0.1378416070800267,
+        0.5270918015738,
+        0.2751277525682308,
+        0.9400611612220592,
+        0.11339103924884245,
+        0.40510811141605646,
+        0.20804508287267343,
+        0.7265442335375812
+      ],
+      "peak_rss_bytes": 61444096
+    },
+    {
+      "requested_solver": "compact",
+      "seed": 9401,
+      "ray_count": 16384,
+      "status": "ok",
+      "regions": 75,
+      "expected_moments_per_region": 3150,
+      "theoretical_moment_field_bytes": 1890000,
+      "elapsed_seconds": 18.899517126003047,
+      "solver": "compact",
+      "moments_per_region": 3150,
+      "iterations": 48,
+      "residual": 7.340083906994779e-14,
+      "rates_counts_per_s": [
+        0.1378416070800267,
+        0.5270918015738,
+        0.2751277525682308,
+        0.9400611612220592,
+        0.11339103924884245,
+        0.40510811141605646,
+        0.20804508287267343,
+        0.7265442335375812
+      ],
+      "peak_rss_bytes": 54112256
+    },
+    {
+      "requested_solver": "compact",
+      "seed": 9402,
+      "ray_count": 16384,
+      "status": "ok",
+      "regions": 75,
+      "expected_moments_per_region": 3150,
+      "theoretical_moment_field_bytes": 1890000,
+      "elapsed_seconds": 18.630553073977353,
+      "solver": "compact",
+      "moments_per_region": 3150,
+      "iterations": 48,
+      "residual": 6.214559953479589e-14,
+      "rates_counts_per_s": [
+        0.11475276290837057,
+        0.44553275387635966,
+        0.23799988015156787,
+        0.7982853969363035,
+        0.11230646190522334,
+        0.4343537749237493,
+        0.22945646664493488,
+        0.7761167034739082
+      ],
+      "peak_rss_bytes": 54272000
+    },
+    {
+      "requested_solver": "classic",
+      "seed": 9402,
+      "ray_count": 16384,
+      "status": "ok",
+      "regions": 75,
+      "expected_moments_per_region": 5400,
+      "theoretical_moment_field_bytes": 3240000,
+      "elapsed_seconds": 26.27080730799935,
+      "solver": "classic",
+      "moments_per_region": 5400,
+      "iterations": 48,
+      "residual": 6.214559953479589e-14,
+      "rates_counts_per_s": [
+        0.11475276290837057,
+        0.44553275387635966,
+        0.23799988015156787,
+        0.7982853969363035,
+        0.11230646190522334,
+        0.4343537749237493,
+        0.22945646664493488,
+        0.7761167034739082
+      ],
+      "peak_rss_bytes": 61485056
+    },
+    {
+      "requested_solver": "classic",
+      "seed": 9403,
+      "ray_count": 16384,
+      "status": "ok",
+      "regions": 75,
+      "expected_moments_per_region": 5400,
+      "theoretical_moment_field_bytes": 3240000,
+      "elapsed_seconds": 27.000949904002482,
+      "solver": "classic",
+      "moments_per_region": 5400,
+      "iterations": 48,
+      "residual": 7.529493284210876e-14,
+      "rates_counts_per_s": [
+        0.12011875220684362,
+        0.4766160088691489,
+        0.2582352308093467,
+        0.854969991885327,
+        0.11126317309434061,
+        0.42914006135667354,
+        0.22967130685585946,
+        0.7700745413068736
+      ],
+      "peak_rss_bytes": 61501440
+    },
+    {
+      "requested_solver": "compact",
+      "seed": 9403,
+      "ray_count": 16384,
+      "status": "ok",
+      "regions": 75,
+      "expected_moments_per_region": 3150,
+      "theoretical_moment_field_bytes": 1890000,
+      "elapsed_seconds": 18.87090044800425,
+      "solver": "compact",
+      "moments_per_region": 3150,
+      "iterations": 48,
+      "residual": 7.529493284210876e-14,
+      "rates_counts_per_s": [
+        0.12011875220684362,
+        0.4766160088691489,
+        0.2582352308093467,
+        0.854969991885327,
+        0.11126317309434061,
+        0.42914006135667354,
+        0.22967130685585946,
+        0.7700745413068736
+      ],
+      "peak_rss_bytes": 54140928
+    }
+  ],
+  "pairs": [
+    {
+      "seed": 9401,
+      "passed": true,
+      "rate_differences_counts_per_s": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "mismatched_channel_indices": [],
+      "compact_minus_classic_seconds": -7.944941817986546,
+      "classic_over_compact_time": 1.420378032148527,
+      "compact_minus_classic_peak_rss_bytes": -7331840
+    },
+    {
+      "seed": 9402,
+      "passed": true,
+      "rate_differences_counts_per_s": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "mismatched_channel_indices": [],
+      "compact_minus_classic_seconds": -7.640254234021995,
+      "classic_over_compact_time": 1.410092722619904,
+      "compact_minus_classic_peak_rss_bytes": -7213056
+    },
+    {
+      "seed": 9403,
+      "passed": true,
+      "rate_differences_counts_per_s": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "mismatched_channel_indices": [],
+      "compact_minus_classic_seconds": -8.130049455998233,
+      "classic_over_compact_time": 1.430824669887867,
+      "compact_minus_classic_peak_rss_bytes": -7360512
+    }
+  ],
+  "median_classic_over_compact_time": 1.420378032148527
+}

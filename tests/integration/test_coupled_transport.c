@@ -79,6 +79,64 @@ TEST(coupled_matches_packed_transport_in_both_directions) {
     alea_destroy(sys);
 }
 
+TEST(coupled_public_compact_mixed_orders_match_classic) {
+    alea_system_t* sys = sphere();
+    ASSERT(sys);
+    const alea_mg_coupled_material_t blocks = {
+        .neutron = {(double[]){1, .6}, (double[]){.2,.3,0,.1, .03,-.08,0,.02, -.01,.04,0,.03}},
+        .photon = {(double[]){.8}, (double[]){.5}},
+        .neutron_excess = (double[]){.01,.02},
+        .photon_excess = (double[]){.03},
+        .prompt_production = (double[]){.5,.2},
+        .prompt_transfer = (double[]){.4,.2,-.1,.05}
+    };
+    const size_t map = 0;
+    const alea_mg_source_mesh_t mesh = {.kind = ALEA_MG_MESH_X, .cut_count = 1, .cuts = (double[]){.35}};
+    alea_mg_angular_config_t angular = {2, 0, 1, ALEA_MG_SOLVER_CLASSIC};
+    alea_mg_coupled_t *classic = NULL, *compact = NULL;
+    ASSERT_EQ(alea_mg_coupled_create_configured(2, 1, &angular, &blocks, 1, &map, &mesh,
+              NULL, 1, &classic), ALEA_OK);
+    angular.solver = ALEA_MG_SOLVER_COMPACT;
+    ASSERT_EQ(alea_mg_coupled_create_configured(2, 1, &angular, &blocks, 1, &map, &mesh,
+              NULL, 1, &compact), ALEA_OK);
+    ASSERT_EQ(alea_mg_coupled_solver(compact), ALEA_MG_SOLVER_COMPACT);
+    ASSERT_EQ(alea_mg_coupled_moments_per_region(classic), 27);
+    ASSERT_EQ(alea_mg_coupled_moments_per_region(compact), 22);
+
+    const double sources[][6] = {{1,.05,0, .08,.3,0}, {0,0,.25, 0,0,1}};
+    alea_random_ray_options_t run = options;
+    run.tolerance = 1e-13;
+    double response[2] = {0, 0};
+    for (int adjoint = 0; adjoint < 2; ++adjoint) {
+        double expected_flux[6], flux[6], expected_volumes[2], volumes[2], expected_mult, mult;
+        alea_random_ray_result_t expected, result;
+        ASSERT_EQ(alea_random_ray_coupled(sys, classic, sources[adjoint], adjoint, &run,
+            expected_flux, expected_volumes, &expected, &expected_mult), ALEA_OK);
+        ASSERT_EQ(alea_random_ray_coupled(sys, compact, sources[adjoint], adjoint, &run,
+            flux, volumes, &result, &mult), ALEA_OK);
+        ASSERT(expected.converged && result.converged);
+        ASSERT(result.residual <= run.tolerance);
+        for (size_t r = 0; r < 2; ++r) {
+            ASSERT(volumes[r] > 0 && volumes[r] == expected_volumes[r]);
+            for (size_t g = 0; g < 3; ++g) {
+                const size_t index = 3*r + g;
+                ASSERT(isfinite(flux[index]));
+                ASSERT_NEAR(flux[index], expected_flux[index], 1e-10*fabs(expected_flux[index]) + 1e-12);
+                response[adjoint] += flux[index]*sources[1 - adjoint][index]*volumes[r];
+            }
+        }
+        ASSERT_NEAR(mult, expected_mult, 1e-10*fabs(expected_mult) + 1e-12);
+        ASSERT_NEAR(result.emission, expected.emission, 1e-10*fabs(expected.emission) + 1e-12);
+        ASSERT_NEAR(result.absorption, expected.absorption, 1e-10*fabs(expected.absorption) + 1e-12);
+        ASSERT_NEAR(result.leakage, expected.leakage, 1e-10*fabs(expected.leakage) + 1e-12);
+    }
+    ASSERT(response[0] > 0);
+    ASSERT_NEAR(response[1], response[0], 1e-10*response[0] + 1e-12);
+    alea_mg_coupled_destroy(classic);
+    alea_mg_coupled_destroy(compact);
+    alea_destroy(sys);
+}
+
 TEST(coupled_weak_prompt_signal_retains_relative_accuracy) {
     alea_system_t* sys = sphere();
     ASSERT(sys);

@@ -2869,3 +2869,37 @@ the count from 5400 to 3150 per region, or 41.7%. This is a storage
 estimate for the moment arrays alone. Any implementation must also
 preserve moments required by anisotropic prompt transfer in both
 forward and adjoint transport.
+
+## D040 Keep Classic and add Compact for coupled random rays
+
+2026-12-17 · Phase 6 · Follows D039d.5
+
+Preserve the current solver as Classic and keep it as the default.
+Offer explicit Compact and Auto selection on coupled models. Auto
+selects Compact only when it reduces the number of stored moments.
+Leave single-species behavior and existing constructors unchanged.
+
+Accept independent Legendre limits for neutron transfer, photon
+transfer and prompt production. Each input block supplies exactly
+its requested planes starting at P0. Keep the existing units, group
+ordering and forward-direction convention in the adjoint. Classic
+pads each block to the maximum degree with zeros. Compact uses the
+same physical coefficients. For each species retain the larger of
+its scattering and prompt orders, since either side of the prompt
+coupling may be upstream. Pack each region in neutron then photon
+group order with (L + 1)² real moments per group.
+
+Compare both implementations on identical chords and apertures,
+including reversed transport, source folding, paired contributions
+and crossings. Convergence tests use each implementation's stored
+moments. Residuals and iteration counts can therefore differ. Check
+converged physical outputs at tight tolerances and keep explicit
+nonconvergence reporting. Measure memory and runtime separately.
+
+Implemented in C and Python. The [D040 benchmark](d040/README.md)
+reproduced the 24 saved detector rates for the three seeds. Compact
+reduced storage per angular field by 41.7% and median process peak
+memory by 11.9% on this camera. The median paired forward speedup
+was 1.42×. The combined check reproduced the pre-change Green arrays
+and contribution scores. Keep Classic as the reference and default.
+Auto uses the moment count alone, so it makes no speed guarantee.

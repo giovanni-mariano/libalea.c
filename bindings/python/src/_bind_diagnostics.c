@@ -110,6 +110,57 @@ static int diag_name(PyObject* item, const char* key, const char* const* names, 
     return -1;
 }
 
+static const char* const diag_solver_names[] = {"classic", "compact", "auto"};
+
+static int diag_order(PyObject* fields, const char* key, bool required, size_t* order) {
+    if (diag_size(fields, key, required, false, order) < 0) return -1;
+    if (*order > ALEA_RANDOM_RAY_MAX_ORDER) {
+        PyErr_Format(PyExc_ValueError, "%s must be at most %d", key, ALEA_RANDOM_RAY_MAX_ORDER);
+        return -1;
+    }
+    return 0;
+}
+
+static int diag_angular(PyObject* config, PyObject* options, alea_mg_angular_config_t* angular,
+    size_t* order, bool* report_storage) {
+    PyObject* solver = options ? diag_field(options, "solver", false) : NULL;
+    angular->solver = ALEA_MG_SOLVER_CLASSIC;
+    if (solver) {
+        const int parsed = diag_name(solver, "solver", diag_solver_names,
+                                     sizeof(diag_solver_names)/sizeof(*diag_solver_names));
+        if (parsed < 0) return -1;
+        angular->solver = (alea_mg_solver_t)parsed;
+    }
+    PyObject* item = diag_field(config, "angular_orders", false);
+    *report_storage = solver || item;
+    if (!item) {
+        if (diag_order(config, "order", false, order) < 0) return -1;
+        angular->neutron_order = angular->photon_order = angular->prompt_order = *order;
+        return 0;
+    }
+
+    PyObject* orders = diag_dict(item, "angular_orders");
+    if (!orders) return -1;
+    const int status = diag_order(orders, "neutron", true, &angular->neutron_order) < 0 ||
+        diag_order(orders, "photon", true, &angular->photon_order) < 0 ||
+        diag_order(orders, "prompt", true, &angular->prompt_order) < 0 ? -1 : 0;
+    Py_DECREF(orders);
+    if (status < 0) return -1;
+
+    *order = angular->neutron_order;
+    if (angular->photon_order > *order) *order = angular->photon_order;
+    if (angular->prompt_order > *order) *order = angular->prompt_order;
+    if (diag_field(config, "order", false)) {
+        size_t common_order;
+        if (diag_order(config, "order", true, &common_order) < 0) return -1;
+        if (common_order != *order) {
+            PyErr_SetString(PyExc_ValueError, "order must equal the maximum of angular_orders");
+            return -1;
+        }
+    }
+    return 0;
+}
+
 static void* diag_alloc(size_t count, size_t size) {
     if (count > SIZE_MAX / size) {
         PyErr_SetString(PyExc_OverflowError, "diagnostics allocation is too large");
@@ -185,13 +236,14 @@ static int diag_values(PyObject* fields, const char* key, bool required, int ran
     return status;
 }
 
-static int diag_material(PyObject* item, size_t n, size_t p, size_t degrees,
+static int diag_material(PyObject* item, size_t n, size_t p, const alea_mg_angular_config_t* angular,
     PyObject* keep, alea_mg_coupled_material_t* material) {
     PyObject* fields = diag_dict(item, "material");
     if (!fields) return -1;
     int status = -1;
-    const size_t ns[] = {n}, ps[] = {p}, nn[] = {degrees,n,n}, pp[] = {degrees,p,p};
-    const size_t np[] = {degrees,n,p};
+    const size_t ns[] = {n}, ps[] = {p};
+    const size_t nn[] = {angular->neutron_order+1,n,n}, pp[] = {angular->photon_order+1,p,p};
+    const size_t np[] = {angular->prompt_order+1,n,p};
     if (diag_values(fields, "neutron_total", true, 1, ns, keep, &material->neutron.total, NULL) < 0 ||
         diag_values(fields, "photon_total", true, 1, ps, keep, &material->photon.total, NULL) < 0 ||
         diag_values(fields, "neutron_transfer", true, 3, nn, keep, &material->neutron.transfer, NULL) < 0 ||
@@ -230,7 +282,8 @@ static int diag_mesh(PyObject* item, PyObject* keep, alea_mg_source_mesh_t* mesh
     return status;
 }
 
-static alea_mg_coupled_t* diag_model(PyObject* config, size_t cells, size_t n, size_t p, size_t order) {
+static alea_mg_coupled_t* diag_model(PyObject* config, size_t cells, size_t n, size_t p,
+    const alea_mg_angular_config_t* angular) {
     PyObject *materials = NULL, *map = NULL, *meshes = NULL, *keep = NULL;
     alea_mg_coupled_material_t* blocks = NULL;
     alea_mg_source_mesh_t* mesh_data = NULL;
@@ -285,11 +338,9 @@ static alea_mg_coupled_t* diag_model(PyObject* config, size_t cells, size_t n, s
         if (meshes && diag_mesh(PyTuple_GET_ITEM(meshes, (Py_ssize_t)i), keep, &mesh_data[i]) < 0) goto done;
     }
     for (Py_ssize_t i = 0; i < material_count; ++i)
-        if (diag_material(PyTuple_GET_ITEM(materials, i), n, p, order+1, keep, &blocks[i]) < 0) goto done;
-    const alea_error_t status = meshes
-        ? alea_mg_coupled_create_meshed(n, p, order, blocks, (size_t)material_count,
-                                        cell_material, mesh_data, cells, &model)
-        : alea_mg_coupled_create(n, p, order, blocks, (size_t)material_count, cell_material, cells, &model);
+        if (diag_material(PyTuple_GET_ITEM(materials, i), n, p, angular, keep, &blocks[i]) < 0) goto done;
+    const alea_error_t status = alea_mg_coupled_create_configured(n, p, angular, blocks,
+        (size_t)material_count, cell_material, mesh_data, NULL, cells, &model);
     if (status != ALEA_OK) diag_error("invalid coupled model", status);
 done:
     PyMem_Free(cell_material);
@@ -320,7 +371,7 @@ typedef struct {
     double multiplication;
 } diag_outputs_t;
 
-static int diag_controls(PyObject* config, diag_request_t* request) {
+static int diag_controls(PyObject* config, PyObject* options, diag_request_t* request) {
     static const char* const modes[] = {"forward", "adjoint", "combined"};
     PyObject* mode = diag_field(config, "mode", false);
     request->mode = ALEA_RR_COMBINED;
@@ -341,8 +392,6 @@ static int diag_controls(PyObject* config, diag_request_t* request) {
         PyErr_SetString(PyExc_ValueError, "planes cannot be combined with sides or current");
         return -1;
     }
-    PyObject* options = diag_dict(diag_field(config, "options", true), "options");
-    if (!options) return -1;
     alea_random_ray_options_t* out = &request->options;
     PyObject* seed = diag_field(options, "seed", true);
     int status = -1;
@@ -356,7 +405,6 @@ static int diag_controls(PyObject* config, diag_request_t* request) {
             PyErr_SetString(PyExc_ValueError, "options.radius must be positive and options.tolerance must be in (0, 1)");
         else status = 0;
     }
-    Py_DECREF(options);
     return status;
 }
 
@@ -620,13 +668,14 @@ static PyObject* diag_response(PyAleaSystemObject* system, PyObject* input, bool
         return NULL;
     }
 
-    PyObject *config = NULL, *keep = NULL, *result = NULL;
+    PyObject *config = NULL, *options = NULL, *keep = NULL, *result = NULL;
     alea_system_t* snapshot = NULL;
     alea_mg_coupled_t* model = NULL;
     diag_request_t request = {0};
     diag_outputs_t out = {0};
+    alea_mg_angular_config_t angular = {0};
     size_t n, p, order = 0;
-    bool success = false;
+    bool report_storage, success = false;
     /* A reference to System alone cannot protect its native pointer from
      * reinitialization while a conversion or the native solver runs. */
     snapshot = alea_clone(system->sys);
@@ -635,15 +684,17 @@ static PyObject* diag_response(PyAleaSystemObject* system, PyObject* input, bool
         goto done;
     }
     config = PyDict_Copy(input);
-    if (!config || diag_size(config, "neutron_groups", true, true, &n) < 0 ||
-        diag_size(config, "photon_groups", true, true, &p) < 0 ||
-        diag_size(config, "order", false, false, &order) < 0 ||
-        (!direct_only && diag_controls(config, &request) < 0))
-        goto done;
-    if (order > ALEA_RANDOM_RAY_MAX_ORDER) {
-        PyErr_Format(PyExc_ValueError, "order must be at most %d", ALEA_RANDOM_RAY_MAX_ORDER);
-        goto done;
+    if (!config) goto done;
+    PyObject* options_input = diag_field(config, "options", !direct_only);
+    if (!direct_only || (options_input && PyDict_Check(options_input))) {
+        options = diag_dict(options_input, "options");
+        if (!options) goto done;
     }
+    if (diag_angular(config, options, &angular, &order, &report_storage) < 0 ||
+        diag_size(config, "neutron_groups", true, true, &n) < 0 ||
+        diag_size(config, "photon_groups", true, true, &p) < 0 ||
+        (!direct_only && diag_controls(config, options, &request) < 0))
+        goto done;
     if (n > (size_t)NPY_MAX_INTP || p > (size_t)NPY_MAX_INTP - n) {
         PyErr_SetString(PyExc_OverflowError, "total group count is too large");
         goto done;
@@ -653,7 +704,7 @@ static PyObject* diag_response(PyAleaSystemObject* system, PyObject* input, bool
         PyErr_SetString(PyExc_OverflowError, "transfer matrix is too large");
         goto done;
     }
-    model = diag_model(config, cells, n, p, order);
+    model = diag_model(config, cells, n, p, &angular);
     if (!model || (!direct_only && diag_focus(config, model) < 0)) goto done;
     const size_t regions = alea_mg_coupled_region_count(model);
     keep = PyList_New(0);
@@ -683,7 +734,16 @@ static PyObject* diag_response(PyAleaSystemObject* system, PyObject* input, bool
         diag_error(direct_only ? "direct_green failed" : "detector_response failed", status);
         goto done;
     }
-    success = direct_only || diag_finish(result, &request, &out, groups) == 0;
+    if (!direct_only) {
+        if (diag_finish(result, &request, &out, groups) < 0) goto done;
+        if (report_storage) {
+            const alea_mg_solver_t solver = alea_mg_coupled_solver(model);
+            if (dict_set_new(result, "solver", PyUnicode_FromString(diag_solver_names[solver])) < 0 ||
+                dict_set_new(result, "moments_per_region",
+                    PyLong_FromSize_t(alea_mg_coupled_moments_per_region(model))) < 0) goto done;
+        }
+    }
+    success = true;
 done:
     if (model) alea_mg_coupled_destroy(model);
     if (snapshot) alea_destroy(snapshot);
@@ -693,6 +753,7 @@ done:
     PyMem_Free(request.sides);
     PyMem_Free(request.detectors);
     Py_XDECREF(keep);
+    Py_XDECREF(options);
     Py_XDECREF(config);
     if (!success) Py_CLEAR(result);
     return result;

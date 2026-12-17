@@ -47,6 +47,8 @@ TEST(coupled_material_owns_and_reuses_packed_blocks) {
     ASSERT_EQ(model->neutron_groups, N);
     ASSERT_EQ(model->photon_groups, P);
     ASSERT_EQ(model->order, L);
+    ASSERT_EQ(alea_mg_coupled_solver(model), ALEA_MG_SOLVER_CLASSIC);
+    ASSERT_EQ(alea_mg_coupled_moments_per_region(model), G*(L + 1)*(L + 1));
     ASSERT_EQ(model->region_count, 5);
     ASSERT_EQ(alea_mg_coupled_region_count(model), 5);
     ASSERT_EQ(model->cell_count, 5);
@@ -300,6 +302,8 @@ TEST(coupled_material_meshed_expands_mapping_and_owns_cuts) {
     ASSERT_EQ(alea_mg_coupled_create_meshed(1, 1, 0, materials, 2,
         data->mapping, data->meshes, 6, &model), ALEA_OK);
     ASSERT(model && model->meshes && model->cuts);
+    ASSERT_EQ(alea_mg_coupled_solver(model), ALEA_MG_SOLVER_CLASSIC);
+    ASSERT_EQ(alea_mg_coupled_moments_per_region(model), 2);
     ASSERT(model->meshes != data->meshes && model->cuts != data->cuts);
     free(data);
 
@@ -433,6 +437,162 @@ TEST(coupled_material_meshed_rejects_dimension_overflow) {
     check_create_meshed_error(1, 1, 0, NULL, 0, mapping, meshes, 1, ALEA_ERR_OVERFLOW);
     meshes[0].cut_count = SIZE_MAX/(3*sizeof(double));
     check_create_meshed_error(1, 2, 0, NULL, 0, mapping, meshes, 1, ALEA_ERR_OVERFLOW);
+}
+
+TEST(coupled_material_configured_pads_physical_planes) {
+    enum { N = 2, P = 3, G = N + P, L = 2 };
+    const double neutron_total[N] = {2, 1}, photon_total[P] = {1, 2, 3};
+    const double neutron_transfer[N*N] = {0.25, 0.5, 0.125, 0.375};
+    const double photon_transfer[(L + 1)*P*P] = {
+        0.25, 0.5, 0, 0, 0.5, 0.125, 0.25, 0, 0.75,
+        0.125, 0.25, 0, 0, 0.25, 0, -0.125, 0, 0.25,
+        -0.125, 0, 0, 0, 0.125, -0.0625, 0.25, 0, -0.25,
+    };
+    const double prompt_production[N] = {1, 2}, prompt_transfer[2*N*P] = {
+        0.125, 0.25, 0.375, 0, 0.5, 0.75,
+        -0.125, 0.125, 0, 0, -0.25, 0.5,
+    };
+    const double neutron_excess[N] = {0, 0.25}, photon_excess[P] = {0.5, 0, 0.25};
+    const alea_mg_coupled_material_t material = {
+        .neutron = {neutron_total, neutron_transfer},
+        .photon = {photon_total, photon_transfer},
+        .neutron_excess = neutron_excess, .photon_excess = photon_excess,
+        .prompt_production = prompt_production, .prompt_transfer = prompt_transfer,
+    };
+    double padded_neutron[(L + 1)*N*N] = {0}, padded_prompt[(L + 1)*N*P] = {0};
+    memcpy(padded_neutron, neutron_transfer, sizeof(neutron_transfer));
+    memcpy(padded_prompt, prompt_transfer, sizeof(prompt_transfer));
+    alea_mg_coupled_material_t padded = material;
+    padded.neutron.transfer = padded_neutron;
+    padded.prompt_transfer = padded_prompt;
+
+    const size_t mapping = 0;
+    alea_mg_coupled_t* reference = NULL;
+    ASSERT_EQ(alea_mg_coupled_create(N, P, L, &padded, 1, &mapping, 1, &reference), ALEA_OK);
+    const alea_mg_solver_t requests[] = {ALEA_MG_SOLVER_CLASSIC, ALEA_MG_SOLVER_COMPACT, ALEA_MG_SOLVER_AUTO};
+    for (size_t i = 0; i < sizeof(requests)/sizeof(requests[0]); ++i) {
+        const alea_mg_angular_config_t config = {0, L, 1, requests[i]};
+        alea_mg_coupled_t* model = NULL;
+        ASSERT_EQ(alea_mg_coupled_create_configured(N, P, &config, &material, 1,
+            &mapping, NULL, NULL, 1, &model), ALEA_OK);
+        const bool compact = requests[i] != ALEA_MG_SOLVER_CLASSIC;
+        size_t neutron_moments = compact ? 4 : 9;
+        ASSERT_EQ(alea_mg_coupled_solver(model), compact ? ALEA_MG_SOLVER_COMPACT : ALEA_MG_SOLVER_CLASSIC);
+        ASSERT_EQ(model->neutron_moments, neutron_moments);
+        ASSERT_EQ(model->photon_moments, 9);
+        ASSERT_EQ(model->order, L);
+        ASSERT_EQ(alea_mg_coupled_moments_per_region(model), N*neutron_moments + P*9);
+        ASSERT(memcmp(model->regions[0].total, reference->regions[0].total, G*sizeof(double)) == 0);
+        ASSERT(memcmp(model->regions[0].transfer, reference->regions[0].transfer,
+            (L + 1)*G*G*sizeof(double)) == 0);
+        ASSERT(memcmp(model->excess, reference->excess, G*sizeof(double)) == 0);
+        alea_mg_coupled_destroy(model);
+    }
+    alea_mg_coupled_destroy(reference);
+}
+
+TEST(coupled_material_configured_expands_meshes_and_boxes) {
+    const size_t mapping[] = {0, SIZE_MAX, 0};
+    double mesh_cut = 0.5, box_cut = 0.0;
+    const alea_mg_source_mesh_t meshes[] = {
+        {.kind = ALEA_MG_MESH_Y, .cut_count = 1, .cuts = &mesh_cut}, {0}, {0},
+    };
+    const alea_mg_refinement_box_t boxes[] = {
+        {.remainder = 0},
+        {.lo = {-1, -1, -1}, .hi = {1, 1, 1}, .cut_count = {1, 0, 0},
+         .cuts = {&box_cut}, .remainder = 1},
+        {.remainder = 0},
+    };
+    const double total = 1, neutron[] = {0.5, 0.25}, photon = 0.5;
+    const double prompt[] = {0.25, 0.125, -0.125};
+    const alea_mg_coupled_material_t material = {
+        .neutron = {&total, neutron}, .photon = {&total, &photon},
+        .prompt_production = &total, .prompt_transfer = prompt,
+    };
+    alea_mg_angular_config_t config = {1, 0, 2, ALEA_MG_SOLVER_AUTO};
+    alea_mg_coupled_t* model = NULL;
+    ASSERT_EQ(alea_mg_coupled_create_configured(1, 1, &config, &material, 1,
+        mapping, meshes, boxes, 3, &model), ALEA_OK);
+    ASSERT_EQ(alea_mg_coupled_solver(model), ALEA_MG_SOLVER_CLASSIC);
+    ASSERT_EQ(alea_mg_coupled_moments_per_region(model), 18);
+    ASSERT_EQ(alea_mg_coupled_region_count(model), 6);
+    ASSERT_EQ(model->first_region[0], 0);
+    ASSERT_EQ(model->first_region[1], 2);
+    ASSERT_EQ(model->first_region[2], 5);
+    ASSERT(model->regions[1].transfer == model->regions[5].transfer);
+    ASSERT(model->regions[5].transfer[2*4 + 1] == prompt[2]);
+    ASSERT(!model->regions[2].total && !model->regions[4].total);
+    mesh_cut = 0.75;
+    box_cut = 0.25;
+    ASSERT(model->meshes[0].cuts[0] == 0.5 && model->boxes[1].cuts[0][0] == 0.0);
+    alea_mg_coupled_destroy(model);
+
+    config.solver = ALEA_MG_SOLVER_COMPACT;
+    ASSERT_EQ(alea_mg_coupled_create_configured(1, 1, &config, &material, 1,
+        mapping, NULL, boxes, 3, &model), ALEA_OK);
+    ASSERT_EQ(alea_mg_coupled_solver(model), ALEA_MG_SOLVER_COMPACT);
+    ASSERT_EQ(alea_mg_coupled_moments_per_region(model), 18);
+    ASSERT_EQ(alea_mg_coupled_region_count(model), 5);
+    ASSERT_EQ(model->first_region[1], 1);
+    ASSERT_EQ(model->first_region[2], 4);
+    ASSERT_EQ(model->meshes[2].cut_count, 0);
+    ASSERT(model->regions[0].transfer == model->regions[4].transfer);
+    alea_mg_coupled_destroy(model);
+
+    ASSERT_EQ(alea_mg_coupled_create_configured(1, 1, &config, &material, 1,
+        mapping, meshes, NULL, 3, &model), ALEA_OK);
+    ASSERT_EQ(alea_mg_coupled_region_count(model), 4);
+    ASSERT_EQ(model->first_region[2], 3);
+    alea_mg_coupled_destroy(model);
+}
+
+TEST(coupled_material_configured_rejects_invalid_orders_solver_and_moments) {
+    const size_t mapping = 0;
+    const double total = 1, neutron[] = {0.25, -0.25}, photon = 0.125;
+    double prompt[] = {0.25, 0.125, -0.25};
+    const alea_mg_coupled_material_t material = {
+        .neutron = {&total, neutron}, .photon = {&total, &photon},
+        .prompt_production = &total, .prompt_transfer = prompt,
+    };
+    const alea_mg_angular_config_t invalid[] = {
+        {33, 0, 2, ALEA_MG_SOLVER_AUTO},
+        {1, SIZE_MAX, 2, ALEA_MG_SOLVER_AUTO},
+        {1, 0, 33, ALEA_MG_SOLVER_AUTO},
+        {1, 0, 2, (alea_mg_solver_t)3},
+    };
+    const alea_mg_angular_config_t config = {1, 0, 2, ALEA_MG_SOLVER_COMPACT};
+    alea_mg_coupled_t sentinel = {0};
+    alea_mg_coupled_t* model = &sentinel;
+    ASSERT_EQ(alea_mg_coupled_create_configured(1, 1, NULL, &material, 1,
+        &mapping, NULL, NULL, 1, &model), ALEA_ERR_NULL_ARG);
+    ASSERT(!model);
+    for (size_t i = 0; i < sizeof(invalid)/sizeof(invalid[0]); ++i) {
+        model = &sentinel;
+        ASSERT_EQ(alea_mg_coupled_create_configured(1, 1, &invalid[i], &material, 1,
+            &mapping, NULL, NULL, 1, &model), ALEA_ERR_INVALID_ARG);
+        ASSERT(!model);
+    }
+
+    model = &sentinel;
+    ASSERT_EQ(alea_mg_coupled_create_configured(SIZE_MAX, 1, &config, &material, 1,
+        &mapping, NULL, NULL, 1, &model), ALEA_ERR_OVERFLOW);
+    ASSERT(!model);
+
+    const double cut = 0;
+    const alea_mg_source_mesh_t mesh = {.cut_count = 1, .cuts = &cut};
+    const alea_mg_refinement_box_t box = {.lo = {-1, -1, -1}, .hi = {1, 1, 1}};
+    model = &sentinel;
+    ASSERT_EQ(alea_mg_coupled_create_configured(1, 1, &config, &material, 1,
+        &mapping, &mesh, &box, 1, &model), ALEA_ERR_INVALID_ARG);
+    ASSERT(!model);
+
+    prompt[2] = nextafter(-0.25, -1.0);
+    model = &sentinel;
+    ASSERT_EQ(alea_mg_coupled_create_configured(1, 1, &config, &material, 1,
+        &mapping, NULL, NULL, 1, &model), ALEA_ERR_INVALID_ARG);
+    ASSERT(!model);
+    ASSERT_EQ(alea_mg_coupled_solver(NULL), ALEA_MG_SOLVER_CLASSIC);
+    ASSERT_EQ(alea_mg_coupled_moments_per_region(NULL), 0);
 }
 
 TEST_MAIN()

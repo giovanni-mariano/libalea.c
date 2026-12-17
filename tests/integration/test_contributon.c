@@ -101,7 +101,7 @@ typedef struct {
     alea_coupled_detector_t detectors[2];
 } aperture_fixture_t;
 
-static void setup_aperture(aperture_fixture_t* fixture, bool scattering) {
+static void setup_aperture_geometry(aperture_fixture_t* fixture, bool scattering) {
     alea_system_t* sys = fixture->sys = alea_create();
     ASSERT(sys);
     const int outer = alea_sphere_surface(sys, 1, 0, 0, 0, 2.25);
@@ -114,14 +114,6 @@ static void setup_aperture(aperture_fixture_t* fixture, bool scattering) {
     const double density = scattering ? -1 : 0;
     ASSERT_EQ(alea_add_cell(sys, 71, left, material, density, 0), 0);
     ASSERT_EQ(alea_add_cell(sys, 33, right, material, density, 0), 1);
-    const size_t material_count = scattering ? 1 : 0;
-    const size_t map[] = {scattering ? 0 : SIZE_MAX, scattering ? 0 : SIZE_MAX};
-    const alea_mg_coupled_material_t blocks = {
-        .neutron = {(double[]){1}, (double[]){.4,.08}},
-        .photon = {(double[]){.5}, (double[]){.2,-.01}}
-    };
-    ASSERT_EQ(alea_mg_coupled_create(1, 1, 1, &blocks, material_count, map, 2, &fixture->model),
-              ALEA_OK);
     static const double volumes[] = {16*3.14159265358979323846/3, 16*3.14159265358979323846/3};
     static const double response[] = {1,0};
     fixture->detectors[0] = (alea_coupled_detector_t){
@@ -131,6 +123,19 @@ static void setup_aperture(aperture_fixture_t* fixture, bool scattering) {
     fixture->detectors[1] = fixture->detectors[0];
     fixture->detectors[1].aperture.center[0] = -1;
     fixture->detectors[1].aperture.normal[0] = 1;
+}
+
+static void setup_aperture(aperture_fixture_t* fixture, bool scattering) {
+    setup_aperture_geometry(fixture, scattering);
+    if (alea_test_current_failed) return;
+    const size_t material_count = scattering ? 1 : 0;
+    const size_t map[] = {scattering ? 0 : SIZE_MAX, scattering ? 0 : SIZE_MAX};
+    const alea_mg_coupled_material_t blocks = {
+        .neutron = {(double[]){1}, (double[]){.4,.08}},
+        .photon = {(double[]){.5}, (double[]){.2,-.01}}
+    };
+    ASSERT_EQ(alea_mg_coupled_create(1, 1, 1, &blocks, material_count, map, 2, &fixture->model),
+              ALEA_OK);
 }
 
 static const alea_random_ray_options_t sphere = {
@@ -432,6 +437,126 @@ TEST(contributon_planes_clear_crossings_on_late_failure_or_nonconvergence) {
         alea_mg_coupled_destroy(f.model);
         alea_destroy(f.sys);
     }
+}
+
+static void compare_scores(const double* actual, const double* expected, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        ASSERT(isfinite(actual[i]) && isfinite(expected[i]));
+        ASSERT_NEAR(actual[i], expected[i], 1e-10*fabs(expected[i]) + 1e-12);
+    }
+}
+
+TEST(contributon_mixed_orders_match_classic_for_each_compact_species) {
+    enum { neutrons = 2, photons = 3, groups = neutrons + photons, values = 2*groups, bins = 2*values };
+    aperture_fixture_t f = {0};
+    setup_aperture_geometry(&f, true);
+    if (alea_test_current_failed) return;
+    const double volumes[] = {0, f.detectors[0].volumes[1]};
+    const double emission[values] = {0,0,0,0,0, 1,.4,.1,.2,.3};
+    f.detectors[0].volumes = f.detectors[1].volumes = volumes;
+    f.detectors[0].response = (double[]){1,.2,.1,.3,.4};
+    /* The left detector views only the passive region and responds only to photons. */
+    f.detectors[1].response = (double[]){0,0,.7,1,.4};
+    f.detectors[1].max_distance = .8;
+    const double neutron_transfer[] = {
+        .21,.13, .06,.31,
+        .05,-.02, .01,.03,
+        .01,.01, -.01,.02
+    };
+    const double photon_transfer[] = {
+        .12,.04,.03, .06,.10,.01, .01,.06,.10,
+        .02,.01,0, -.01,.01,0, 0,-.01,.01,
+        .01,0,0, 0,.01,0, 0,0,.01
+    };
+    const alea_mg_coupled_material_t blocks = {
+        .neutron = {(double[]){1,1.1}, neutron_transfer},
+        .photon = {(double[]){.6,.7,.8}, photon_transfer},
+        .prompt_production = (double[]){.22,.19},
+        .prompt_transfer = (double[]){.10,.07,.05, .06,.04,.09, .02,-.01,.01, .01,.01,-.02}
+    };
+    alea_random_ray_options_t options = sphere;
+    options.ray_count = 512;
+    options.tolerance = 1e-13;
+    const alea_contributon_plane_t planes[] = {
+        {{0,0,0},{1,0,0},0}, {{-.35,0,0},{1,.1,0},0}
+    };
+
+    for (size_t n_order = 0; n_order <= 2; n_order += 2) {
+        const size_t compact_stride = n_order ? neutrons*9 + photons*4 : neutrons*4 + photons*9;
+        double d[2][bins], s[2][bins], c[2][bins], j[2][3*bins], rates[2][2];
+        alea_contributon_crossing_t surfaces[2][bins], cuts[2][bins];
+        for (size_t solver = 0; solver < 2; ++solver) {
+            const alea_mg_angular_config_t config = {n_order, 2-n_order, 1, (alea_mg_solver_t)solver};
+            alea_mg_coupled_t* model;
+            ASSERT_EQ(alea_mg_coupled_create_configured(neutrons, photons, &config, &blocks, 1,
+                (size_t[]){0,0}, NULL, NULL, 2, &model), ALEA_OK);
+            ASSERT_EQ(alea_mg_coupled_solver(model), config.solver);
+            ASSERT_EQ(alea_mg_coupled_moments_per_region(model),
+                solver == ALEA_MG_SOLVER_CLASSIC ? groups*9 : compact_stride);
+
+            alea_detector_result_t results[2];
+            const alea_contributon_tallies_t tallies = {j[solver], 2, aperture_sides, surfaces[solver]};
+            ASSERT_EQ(alea_detector_response_currents(f.sys, model, f.detectors, 2, emission, &options,
+                d[solver], s[solver], c[solver], results, NULL, &tallies), ALEA_OK);
+            for (size_t i = 0; i < 2; ++i) {
+                ASSERT(results[i].forward.converged && results[i].adjoint.converged);
+                rates[solver][i] = results[i].rate;
+                double folded = 0;
+                for (size_t g = 0; g < groups; ++g) {
+                    const size_t k = i*values + groups + g;
+                    folded += (d[solver][k] + s[solver][k])*emission[groups + g]*volumes[1];
+                }
+                compare_scores(&folded, &rates[solver][i], 1);
+            }
+            ASSERT(rates[solver][1] > 0 && s[solver][values + groups] > 0);
+            ASSERT(c[solver][values + neutrons] > 0);
+            ASSERT(surfaces[solver][values].negative > 0);
+
+            double direct[bins], scattered[bins], scalar[bins];
+            ASSERT_EQ(alea_detector_response_planes(f.sys, model, f.detectors, 2, emission, &options,
+                direct, scattered, scalar, results, NULL, planes, 2, cuts[solver]), ALEA_OK);
+            ASSERT(results[0].adjoint.converged && results[1].adjoint.converged);
+            ASSERT(cuts[solver][values + groups + neutrons].negative > 0);
+            compare_scores(scalar, c[solver], bins);
+
+            ASSERT_EQ(alea_detector_response_many(f.sys, model, ALEA_RR_ADJOINT, f.detectors, 2,
+                NULL, &options, direct, scattered, NULL, results, NULL), ALEA_OK);
+            ASSERT(results[0].adjoint.converged && results[1].adjoint.converged);
+            compare_scores(direct, d[solver], bins);
+            compare_scores(scattered, s[solver], bins);
+
+            ASSERT_EQ(alea_direct_green_many(f.sys, model, f.detectors, 2, direct), ALEA_OK);
+            compare_scores(direct, d[solver], bins);
+
+            ASSERT_EQ(alea_detector_response_many(f.sys, model, ALEA_RR_FORWARD, f.detectors, 2,
+                emission, &options, NULL, NULL, NULL, results, NULL), ALEA_OK);
+            ASSERT(results[0].forward.converged && results[1].forward.converged);
+            for (size_t i = 0; i < 2; ++i) compare_scores(&results[i].rate, &rates[solver][i], 1);
+
+            alea_random_ray_options_t replicate_options = options;
+            --replicate_options.seed; /* The last replicate uses the same chords as above. */
+            alea_rr_estimate_t rows[values], products[values];
+            alea_detector_replicates_t replicate;
+            ASSERT_EQ(alea_detector_response_replicates(f.sys, model, &f.detectors[1], emission,
+                &replicate_options, 2, direct, rows, products, NULL, &replicate), ALEA_OK);
+            ASSERT_EQ(replicate.completed, 2);
+            compare_scores(&replicate.last.rate, &rates[solver][1], 1);
+            compare_scores(direct, d[solver] + values, values);
+            alea_mg_coupled_destroy(model);
+        }
+        compare_scores(rates[1], rates[0], 2);
+        compare_scores(d[1], d[0], bins);
+        compare_scores(s[1], s[0], bins);
+        compare_scores(c[1], c[0], bins);
+        compare_scores(j[1], j[0], 3*bins);
+        for (size_t i = 0; i < bins; ++i) {
+            compare_scores(&surfaces[1][i].positive, &surfaces[0][i].positive, 1);
+            compare_scores(&surfaces[1][i].negative, &surfaces[0][i].negative, 1);
+            compare_scores(&cuts[1][i].positive, &cuts[0][i].positive, 1);
+            compare_scores(&cuts[1][i].negative, &cuts[0][i].negative, 1);
+        }
+    }
+    alea_destroy(f.sys);
 }
 
 TEST_MAIN()

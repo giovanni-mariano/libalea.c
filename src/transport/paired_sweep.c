@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Giovanni MARIANO
 // SPDX-License-Identifier: MPL-2.0
 
-#include "random_ray_internal.h"
+#include "paired_sweep.h"
 #include "characteristic.h"
 #include "characteristic_product.h"
 #include "random_ray_basis.h"
@@ -16,7 +16,7 @@ typedef struct {
 
 static alea_error_t pair_group(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t* problem, size_t begin, size_t end, size_t g,
-    const double* basis, size_t moments, const double* forward_source,
+    const double* basis, size_t moments, size_t stride, const double* forward_source,
     const double* adjoint_source, double multiplier, const double* direction,
     forward_segment_t* forward, const alea_contributon_scores_t* scores,
     alea_plane_replay_t replay) {
@@ -24,12 +24,11 @@ static alea_error_t pair_group(const alea_rr_tracks_t* tracks,
     for (size_t j = begin; j < end; ++j) {
         if ((j - begin) % 256 == 0 && alea_interrupted()) return ALEA_ERR_INTERRUPTED;
         const size_t r = tracks->region_indices[j];
-        const size_t index = r*problem->n_groups + g;
         const double* total = problem->materials[r].total;
         const double sigma = total ? total[g] : 0;
         const double length = tracks->lengths[j];
 
-        const double source = alea_rr_directional(forward_source + index*moments, basis, moments);
+        const double source = alea_rr_directional(forward_source + r*stride, basis, moments);
         if (!isfinite(source)) return ALEA_ERR_OVERFLOW;
         forward[j - begin] = (forward_segment_t){incoming, source};
         incoming = alea_characteristic_integrate(incoming, source, sigma, length).outgoing;
@@ -47,7 +46,7 @@ static alea_error_t pair_group(const alea_rr_tracks_t* tracks,
         const double* total = problem->materials[r].total;
         const double sigma = total ? total[g] : 0;
         const double length = tracks->lengths[j];
-        const double source = alea_rr_directional(adjoint_source + index*moments, basis, moments);
+        const double source = alea_rr_directional(adjoint_source + r*stride, basis, moments);
         if (!isfinite(source)) return ALEA_ERR_OVERFLOW;
         const forward_segment_t entry = forward[j - begin];
         if (scores->scalar || scores->tallies.current) {
@@ -84,14 +83,16 @@ static alea_error_t pair_group(const alea_rr_tracks_t* tracks,
 }
 
 /* A failed replay can leave partial scores. */
-alea_error_t alea_rr_pair_scores(const alea_rr_tracks_t* tracks,
-    const alea_random_ray_problem_t* problem, const double* forward_source,
-    const double* adjoint_source, const alea_contributon_scores_t* scores) {
+alea_error_t alea_rr_pair_scores_layout(const alea_rr_tracks_t* tracks,
+    const alea_random_ray_problem_t* problem, const alea_rr_layout_t* layout,
+    const double* forward_source, const double* adjoint_source,
+    const alea_contributon_scores_t* scores) {
+    if (!layout->stride || problem->region_count > SIZE_MAX / sizeof(double) / layout->stride)
+        return ALEA_ERR_OVERFLOW;
     if ((problem->order || scores->tallies.current || scores->plane_count) && !tracks->directions)
         return ALEA_ERR_NULL_ARG;
     if (scores->plane_count && !tracks->origins) return ALEA_ERR_NULL_ARG;
     const size_t groups = problem->n_groups;
-    const size_t moments = (problem->order+1)*(problem->order+1);
     /* The track builder has already validated the ranges and region IDs. */
     size_t max_segments = 0;
     for (size_t ray = 0; ray < tracks->ray_count; ++ray) {
@@ -133,8 +134,10 @@ alea_error_t alea_rr_pair_scores(const alea_rr_tracks_t* tracks,
                 tracks->origins + 3*ray, direction, length, false, hits);
         }
         for (size_t g = 0; g < groups; ++g) {
-            error = pair_group(tracks, problem, begin, end, g, basis, moments,
-                               forward_source, adjoint_source, multiplier, direction, forward, scores, replay);
+            const size_t offset = alea_rr_offset(layout, g);
+            error = pair_group(tracks, problem, begin, end, g, basis,
+                alea_rr_moments(layout, g), layout->stride, forward_source + offset,
+                adjoint_source + offset, multiplier, direction, forward, scores, replay);
             if (error != ALEA_OK) goto done;
         }
     }
@@ -142,6 +145,13 @@ done:
     free(hits);
     free(forward);
     return error;
+}
+
+alea_error_t alea_rr_pair_scores(const alea_rr_tracks_t* tracks,
+    const alea_random_ray_problem_t* problem, const double* forward_source,
+    const double* adjoint_source, const alea_contributon_scores_t* scores) {
+    const alea_rr_layout_t layout = alea_rr_layout(problem, NULL);
+    return alea_rr_pair_scores_layout(tracks, problem, &layout, forward_source, adjoint_source, scores);
 }
 
 alea_error_t alea_rr_pair(const alea_rr_tracks_t* tracks,

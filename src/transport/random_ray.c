@@ -381,7 +381,7 @@ alea_error_t alea_rr_with_tracks(alea_system_t* sys,
     const double* excess, const alea_mg_coupled_t* model, alea_rr_solve_fn solve, void* context) {
     size_t groups = problem->n_groups;
     if (!problem->materials || !problem->source) return ALEA_ERR_NULL_ARG;
-    if (problem->order > ALEA_RANDOM_RAY_MAX_ORDER ||
+    if (!groups || problem->order > ALEA_RANDOM_RAY_MAX_ORDER ||
         (problem->adjoint != 0 && problem->adjoint != 1)) return ALEA_ERR_INVALID_ARG;
     if (groups > SIZE_MAX / sizeof(double) / groups / (problem->order + 1))
         return ALEA_ERR_OVERFLOW;
@@ -441,16 +441,16 @@ typedef struct {
     alea_random_ray_result_t* result;
     const double* excess;
     double* multiplication;
-    size_t neutron_groups;
+    const alea_mg_coupled_t* model;
 } rr_outputs_t;
 
 static alea_error_t solve_flux(const alea_rr_tracks_t* tracks,
     const alea_random_ray_problem_t* problem, const alea_random_ray_options_t* options,
     void* context) {
     rr_outputs_t* out = context;
-    return alea_rr_iterate_coupled(tracks, problem, options->max_iterations,
+    return alea_rr_iterate_model(tracks, problem, options->max_iterations,
         options->tolerance, out->flux, out->volumes, out->result, NULL, NULL,
-        out->excess, out->multiplication, out->neutron_groups);
+        out->excess, out->multiplication, out->model);
 }
 
 static alea_error_t solve_multigroup(alea_system_t* sys,
@@ -467,8 +467,7 @@ static alea_error_t solve_multigroup(alea_system_t* sys,
         groups > SIZE_MAX / sizeof(double) / groups) return ALEA_ERR_OVERFLOW;
     memset(flux, 0, count * groups * sizeof(*flux));
     memset(volumes, 0, count * sizeof(*volumes));
-    rr_outputs_t outputs = {flux, volumes, result, excess, multiplication,
-                            model ? model->neutron_groups : 0};
+    rr_outputs_t outputs = {flux, volumes, result, excess, multiplication, model};
     alea_error_t error = alea_rr_with_tracks(sys, problem, options, excess,
         model, solve_flux, &outputs);
     if (error != ALEA_OK) {

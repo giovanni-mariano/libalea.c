@@ -35,8 +35,9 @@ alea_error_t alea_mg_neutron_material_build(
     size_t groups, double* total, double* transfer);
 
 /** Forward neutron and photon diagonal blocks and prompt neutron-induced
- * photon production, all in 1/cm. For N neutron and P photon groups use the
- * same order L for every block. The diagonal inputs are total[G] and
+ * photon production, all in 1/cm. Existing constructors use the same order L
+ * for each block. The configured constructor accepts a separate L for each
+ * block. For N neutron and P photon groups, the diagonal inputs are total[G] and
  * transfer[L+1][G][G] for G=N or P, with incoming group first. Optional
  * neutron_excess[N] and photon_excess[P] default to zero. Provide both
  * prompt_production[N] before cutoff and prompt_transfer[L+1][N][P], or
@@ -50,6 +51,17 @@ typedef struct {
 } alea_mg_coupled_material_t;
 
 typedef struct alea_mg_coupled alea_mg_coupled_t;
+
+typedef enum {
+    ALEA_MG_SOLVER_CLASSIC = 0,
+    ALEA_MG_SOLVER_COMPACT = 1,
+    ALEA_MG_SOLVER_AUTO = 2
+} alea_mg_solver_t;
+
+typedef struct {
+    size_t neutron_order, photon_order, prompt_order;
+    alea_mg_solver_t solver;
+} alea_mg_angular_config_t;
 
 /** Copy and validate all blocks for repeated solves. Each region in cell
  * index order selects one material by zero-based index, or SIZE_MAX for
@@ -134,7 +146,30 @@ alea_error_t alea_mg_coupled_create_refined(size_t neutron_groups, size_t photon
     const size_t* cell_material, const alea_mg_source_mesh_t* meshes,
     const alea_mg_refinement_box_t* boxes, size_t cell_count, alea_mg_coupled_t** out);
 
+/** Create a coupled model with independent transfer orders in [0, 32].
+ * Each input block supplies exactly its configured order plus one planes.
+ * The copied matrices are padded with zeros through the largest order.
+ * Classic uses that largest basis for both species. Compact stores each
+ * species' moments through the larger of its scattering and prompt orders.
+ * Auto chooses Compact when it reduces the number of stored moments.
+ * Per-region moments are ordered by neutron groups, then photon groups.
+ * Meshes and boxes may each be NULL to omit that subdivision. With both
+ * present, active boxes require zero mesh cuts in their cells.
+ * On success the caller owns *out and may release the input arrays.
+ * On failure *out is NULL. */
+alea_error_t alea_mg_coupled_create_configured(size_t neutron_groups, size_t photon_groups,
+    const alea_mg_angular_config_t* config,
+    const alea_mg_coupled_material_t* materials, size_t material_count,
+    const size_t* cell_material, const alea_mg_source_mesh_t* meshes,
+    const alea_mg_refinement_box_t* boxes, size_t cell_count, alea_mg_coupled_t** out);
+
 size_t alea_mg_coupled_region_count(const alea_mg_coupled_t* model);
+
+/** Return the resolved solver, or Classic for a NULL model. */
+alea_mg_solver_t alea_mg_coupled_solver(const alea_mg_coupled_t* model);
+
+/** Return the stored harmonic coefficients per region, or zero for NULL. */
+size_t alea_mg_coupled_moments_per_region(const alea_mg_coupled_t* model);
 
 #ifdef __cplusplus
 }

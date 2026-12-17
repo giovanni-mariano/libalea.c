@@ -6,6 +6,7 @@
 
 #include <float.h>
 #include <math.h>
+#include <stdlib.h>
 
 /* These fixed-track fixtures exercise the one-group limit. */
 static alea_error_t iterate_mono(const alea_rr_tracks_t* tracks,
@@ -38,9 +39,9 @@ TEST(random_ray_opposite_chords_p1_downscatter) {
         .total = (const double[]){1, 1},
         .transfer = (const double[]){0, 0.3, 0, 0, 0, 0.08, 0, 0}
     };
+    const double sources[][2] = {{1, 0}, {0, 1}};
     alea_random_ray_problem_t problem = {
-        .region_count = 1, .n_groups = 2, .order = 1, .materials = &material,
-        .source = (const double[]){1, 0}
+        .region_count = 1, .n_groups = 2, .order = 1, .materials = &material
     };
     double flux[2], volume;
     alea_random_ray_result_t result;
@@ -49,7 +50,7 @@ TEST(random_ray_opposite_chords_p1_downscatter) {
     double downscatter = 0.3*scalar*scalar + 3*0.08*current*current;
     for (int adjoint = 0; adjoint <= 1; ++adjoint) {
         problem.adjoint = adjoint;
-        if (adjoint) problem.source = (const double[]){0, 1};
+        problem.source = sources[adjoint];
         ASSERT_EQ(alea_rr_iterate(&tracks, &problem, 5, 1e-12, flux, &volume, &result, NULL, NULL),
                   ALEA_OK);
         ASSERT(result.converged);
@@ -405,6 +406,189 @@ TEST(random_ray_coupled_iteration_limits_and_leakage) {
     ASSERT_EQ(result.iterations, 1);
     ASSERT(flux[0] == 0);
     ASSERT_NEAR(flux[1], response, 1e-15);
+}
+
+TEST(random_ray_compact_layout_offsets_and_overflow) {
+    alea_random_ray_problem_t problem = {.region_count = 1, .n_groups = 5, .order = 3};
+    alea_mg_coupled_t model = {
+        .neutron_groups = 2, .photon_groups = 3, .order = 3, .region_count = 1,
+        .solver = ALEA_MG_SOLVER_COMPACT, .neutron_moments = 16, .photon_moments = 4
+    };
+    alea_rr_layout_t layout = alea_rr_layout(&problem, &model);
+    const size_t offsets[] = {0, 16, 32, 36, 40, 44};
+    ASSERT_EQ(layout.stride, 44);
+    for (size_t g = 0; g < problem.n_groups; ++g) {
+        ASSERT_EQ(alea_rr_moments(&layout, g), g < 2 ? 16 : 4);
+        ASSERT_EQ(alea_rr_offset(&layout, g), offsets[g]);
+    }
+    ASSERT_EQ(alea_rr_offset(&layout, problem.n_groups), layout.stride);
+    model.solver = ALEA_MG_SOLVER_CLASSIC;
+    for (int coupled = 0; coupled <= 1; ++coupled) {
+        layout = alea_rr_layout(&problem, coupled ? &model : NULL);
+        ASSERT_EQ(layout.stride, 80);
+        ASSERT_EQ(alea_rr_moments(&layout, 3), 16);
+        ASSERT_EQ(alea_rr_offset(&layout, 3), 48);
+    }
+
+    model.solver = ALEA_MG_SOLVER_COMPACT;
+    problem.region_count = SIZE_MAX / sizeof(double) / 3 / offsets[5] + 1;
+    ASSERT_EQ(alea_rr_iterate_model(NULL, &problem, 1, 1e-13, NULL, NULL, NULL,
+                                  NULL, NULL, NULL, NULL, &model), ALEA_ERR_OVERFLOW);
+    problem.n_groups = SIZE_MAX;
+    model.neutron_groups = SIZE_MAX/16 + 1;
+    model.photon_groups = SIZE_MAX - model.neutron_groups;
+    ASSERT_EQ(alea_rr_layout(&problem, &model).stride, 0);
+    ASSERT_EQ(alea_rr_layout(&problem, NULL).stride, 0);
+    model.neutron_groups = SIZE_MAX/16;
+    model.photon_groups = SIZE_MAX - model.neutron_groups;
+    ASSERT_EQ(alea_rr_layout(&problem, &model).stride, 0);
+}
+
+static void check_compact_iteration(alea_mg_angular_config_t angular,
+    size_t neutron_moments, size_t photon_moments) {
+    enum { regions = 2, groups = 4, classic_moments = 16 };
+    const alea_rr_tracks_t tracks = {
+        .ray_count = 4,
+        .offsets = (const uint64_t[]){0, 2, 4, 6, 9},
+        .region_indices = (const size_t[]){0, 1, 1, 0, 0, 1, 1, 0, 1},
+        .lengths = (const double[]){.9, 1.5, 1.1, .6, 1.7, .8, .7, .4, 1.0},
+        .directions = (const double[]){1, 0, 0, -1, 0, 0, 0, .6, .8, -.6, 0, -.8},
+        .multipliers = (const double[]){.7, 1.3, .9, 1.1}, .weight = .4
+    };
+    const double neutron_total[regions][2] = {{.82, 1.04}, {1.28, .95}};
+    const double photon_total[regions][2] = {{1.02, .87}, {.76, 1.55}};
+    const double neutron_excess[regions][2] = {{.01, .04}, {.01, .02}};
+    const double photon_excess[regions][2] = {{.02, .01}, {.03, .04}};
+    const double production[regions][2] = {{.24, .20}, {.26, .23}};
+    const double neutron_p0[] = {.18, .07, .04, .20};
+    const double photon_p0[] = {.15, .12, .02, .18};
+    const double prompt_p0[] = {.07, .12, .08, .04};
+    const double weights[] = {1, -.19, .13, -.09};
+    double nn[regions][16], pp[regions][16], np[regions][16];
+    alea_mg_coupled_material_t input[regions];
+    for (size_t r = 0; r < regions; ++r) {
+        const double scale = 1 + .2*r;
+        for (size_t l = 0; l <= 3; ++l) {
+            for (size_t j = 0; j < 4; ++j) {
+                nn[r][4*l + j] = neutron_p0[j]*weights[l]*scale;
+                pp[r][4*l + j] = photon_p0[j]*weights[l]/scale;
+                np[r][4*l + j] = prompt_p0[j]*weights[l]*scale;
+            }
+        }
+        input[r] = (alea_mg_coupled_material_t){
+            .neutron = {neutron_total[r], nn[r]}, .photon = {photon_total[r], pp[r]},
+            .neutron_excess = neutron_excess[r], .photon_excess = photon_excess[r],
+            .prompt_production = production[r], .prompt_transfer = np[r]
+        };
+    }
+
+    const size_t cell_material[] = {0, 1};
+    alea_mg_coupled_t *classic = NULL, *compact = NULL;
+    angular.solver = ALEA_MG_SOLVER_CLASSIC;
+    ASSERT_EQ(alea_mg_coupled_create_configured(2, 2, &angular, input, regions, cell_material,
+              NULL, NULL, regions, &classic), ALEA_OK);
+    angular.solver = ALEA_MG_SOLVER_COMPACT;
+    ASSERT_EQ(alea_mg_coupled_create_configured(2, 2, &angular, input, regions, cell_material,
+              NULL, NULL, regions, &compact), ALEA_OK);
+    const double emission[] = {1.10, .02, .04, 0, .21, .53, 0, .10};
+    const double importance[] = {0, .08, .24, .70, .14, 0, .62, .32};
+    alea_random_ray_problem_t problem = {
+        .region_count = regions, .n_groups = groups, .order = 3
+    };
+    const alea_rr_layout_t classic_layout = alea_rr_layout(&problem, classic);
+    const alea_rr_layout_t compact_layout = alea_rr_layout(&problem, compact);
+    ASSERT_EQ(classic_layout.stride, groups*classic_moments);
+    ASSERT_EQ(compact_layout.stride, 2*neutron_moments + 2*photon_moments);
+    ASSERT_EQ(compact_layout.stride, alea_mg_coupled_moments_per_region(compact));
+    ASSERT_EQ(alea_rr_moments(&compact_layout, 1), neutron_moments);
+    ASSERT_EQ(alea_rr_moments(&compact_layout, 2), photon_moments);
+
+    const size_t packed_entries = regions*compact_layout.stride;
+    double classic_detector[regions*groups*classic_moments] = {0};
+    double classic_source[regions*groups*classic_moments];
+    double* compact_detector = calloc(packed_entries, sizeof(*compact_detector));
+    double* guarded_source = malloc((packed_entries + 2) * sizeof(*guarded_source));
+    ASSERT(compact_detector && guarded_source);
+    double* compact_source = guarded_source + 1;
+    guarded_source[0] = 123;
+    compact_source[packed_entries] = -321;
+    for (size_t r = 0; r < regions; ++r) {
+        for (size_t g = 0; g < groups; ++g) {
+            const size_t count = g < 2 ? neutron_moments : photon_moments;
+            const size_t classic_base = (r*groups + g)*classic_moments;
+            const size_t compact_base = r*compact_layout.stride + alea_rr_offset(&compact_layout, g);
+            classic_detector[classic_base] = compact_detector[compact_base] = importance[r*groups + g];
+            if (count > 1) {
+                const double moment = r == 0 ? .035 : -.028;
+                classic_detector[classic_base + count - 1] = compact_detector[compact_base + count - 1] = moment;
+            }
+        }
+    }
+    double forward_response = 0, adjoint_response = 0;
+    for (int mode = 0; mode < 3; ++mode) {
+        double scalar[2][regions*groups], volumes[2][regions], multiplication[2];
+        alea_random_ray_result_t result[2];
+        problem.source = mode == 0 ? emission : importance;
+        problem.adjoint = mode != 0;
+        problem.materials = classic->regions;
+        ASSERT_EQ(alea_rr_iterate_model(&tracks, &problem, 150, 1e-13, scalar[0], volumes[0], &result[0],
+                  mode == 2 ? classic_detector : NULL, classic_source, classic->excess,
+                  &multiplication[0], classic), ALEA_OK);
+        problem.materials = compact->regions;
+        ASSERT_EQ(alea_rr_iterate_model(&tracks, &problem, 150, 1e-13, scalar[1], volumes[1], &result[1],
+                  mode == 2 ? compact_detector : NULL, compact_source, compact->excess,
+                  &multiplication[1], compact), ALEA_OK);
+        ASSERT(result[0].converged && result[1].converged);
+        ASSERT(result[0].residual <= 1e-13 && result[1].residual <= 1e-13);
+        ASSERT_NEAR(result[1].emission, result[0].emission, 1e-10*fabs(result[0].emission) + 1e-12);
+        ASSERT_NEAR(result[1].absorption, result[0].absorption, 1e-10*fabs(result[0].absorption) + 1e-12);
+        ASSERT_NEAR(result[1].leakage, result[0].leakage, 1e-10*fabs(result[0].leakage) + 1e-12);
+        ASSERT_NEAR(multiplication[1], multiplication[0], 1e-10*fabs(multiplication[0]) + 1e-12);
+        if (mode == 0) {
+            ASSERT(result[1].emission > 0 && result[1].absorption > 0 && result[1].leakage > 0);
+            ASSERT(multiplication[1] > 0);
+        } else {
+            ASSERT(result[1].emission == 0 && result[1].absorption == 0 && result[1].leakage == 0);
+            ASSERT(multiplication[1] == 0);
+        }
+        ASSERT(guarded_source[0] == 123 && compact_source[packed_entries] == -321);
+        for (size_t r = 0; r < regions; ++r) {
+            ASSERT(volumes[0][r] == volumes[1][r] && volumes[1][r] > 0);
+            for (size_t g = 0; g < groups; ++g) {
+                const size_t index = r*groups + g;
+                const size_t classic_base = index*classic_moments;
+                const size_t compact_base = r*compact_layout.stride + alea_rr_offset(&compact_layout, g);
+                const size_t count = g < 2 ? neutron_moments : photon_moments;
+                ASSERT(isfinite(scalar[1][index]));
+                ASSERT_NEAR(scalar[1][index], scalar[0][index], 1e-10*fabs(scalar[0][index]) + 1e-12);
+                if (mode == 0) forward_response += scalar[1][index]*importance[index]*volumes[1][r];
+                if (mode == 1) adjoint_response += scalar[1][index]*emission[index]*volumes[1][r];
+                for (size_t m = 0; m < count; ++m) {
+                    ASSERT(isfinite(compact_source[compact_base + m]));
+                    const double expected = classic_source[classic_base + m];
+                    ASSERT_NEAR(compact_source[compact_base + m], expected, 1e-10*fabs(expected) + 1e-12);
+                }
+                for (size_t m = count; m < classic_moments; ++m)
+                    ASSERT(classic_source[classic_base + m] == 0);
+            }
+        }
+    }
+    ASSERT(forward_response > 0);
+    ASSERT_NEAR(adjoint_response, forward_response, 1e-10*fabs(forward_response) + 1e-12);
+    free(guarded_source);
+    free(compact_detector);
+    alea_mg_coupled_destroy(classic);
+    alea_mg_coupled_destroy(compact);
+}
+
+TEST(random_ray_compact_mixed_orders_forward_and_adjoint) {
+    check_compact_iteration((alea_mg_angular_config_t){3, 0, 0, ALEA_MG_SOLVER_COMPACT}, 16, 1);
+    if (alea_test_current_failed) return;
+    check_compact_iteration((alea_mg_angular_config_t){3, 1, 2, ALEA_MG_SOLVER_COMPACT}, 16, 9);
+    if (alea_test_current_failed) return;
+    check_compact_iteration((alea_mg_angular_config_t){1, 3, 2, ALEA_MG_SOLVER_COMPACT}, 9, 16);
+    if (alea_test_current_failed) return;
+    check_compact_iteration((alea_mg_angular_config_t){1, 0, 3, ALEA_MG_SOLVER_COMPACT}, 16, 16);
 }
 
 TEST_MAIN()

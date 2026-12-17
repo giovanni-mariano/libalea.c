@@ -23,6 +23,9 @@ struct alea_mg_coupled {
     double* cuts;
     alea_mg_refinement_box_t* boxes;
     alea_mg_ray_focus_t ray_focus;
+    alea_mg_solver_t solver;
+    /* Stored harmonic coefficients per group of each species. */
+    size_t neutron_moments, photon_moments;
 };
 
 /* Both the model layout and the splitter use x/y/z row-major indexing. */

@@ -339,10 +339,13 @@ Use common group data to isolate transport error. Then proceed in this order.
     illustrative 1% target relative to photon P9, P2 meets the broadband
     criterion and P4 covers all eight channels.
 29. D039d.5 confirms [P2 broadband and P4 energy-resolved scoring](d039d/refine/refine.png)
-    against photon P9 and P11 at 32768 chords for this camera. Next
-    investigate independent neutron and photon harmonic storage in D040.
-    Check mixed orders against padded forward and adjoint calculations
-    and measure memory and runtime separately.
+    against photon P9 and P11 at 32768 chords for this camera.
+30. D040 keeps Classic as the default and adds Compact and Auto in C and
+    Python. The [paired camera benchmark](d040/README.md) compares P9
+    neutron, P4 photon and P0 prompt transfer with identical chord sets.
+    Compact reduces each angular field from 5400 to 3150 doubles per
+    region. The forward and adjoint checks include Green functions,
+    source folds, contributions, currents and surface crossings.
 
 The continuous-energy comparison remains necessary to quantify errors from
 the energy groups and reaction data. Full-machine geometry support and
