@@ -330,8 +330,11 @@ Use common group data to isolate transport error. Then proceed in this order.
 26. D039d.2 extends [neutron transfer to P11](../examples/python/camera_neutron_order.py).
     The [scattered peak](d039d/neutron/peak.png) changes by less than
     0.5% from P9 to P11 in this sweep. Use P9 for exploratory neutron
-    comparisons and check P11. Next isolate the effects of each transfer
-    block on the gamma response.
+    comparisons and check P11.
+27. D039d.3 isolates [angular effects on gamma counts](d039d/gamma/gamma.png).
+    Both neutron and photon transfer matter. The four proxy nuclides
+    emit prompt photons isotropically in these data. Next compare
+    photon orders at fixed P9 neutron transfer and P0 prompt production.
 
 The continuous-energy comparison remains necessary to quantify errors from
 the energy groups and reaction data. Full-machine geometry support and

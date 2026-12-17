@@ -407,6 +407,39 @@ order. A missing or failed pair makes the corresponding mean and standard
 error `null`. The CLI preserves individual attempts in `attempts.jsonl` and
 signed channel rates in `rates.csv` alongside `summary.json`.
 
+#### D039d.3 Gamma angular transfer controls
+
+~~~sh
+python3 examples/python/camera_gamma_order.py plan/d039d/p7.json build/d039d-gamma-order \
+    --ray-count 16384 --sets 8 --seed 9401
+~~~
+
+All five cases use the P7 solver, the D039d source and geometry, and the
+same transfer P0 planes, totals, excess and production. `isotropic` zeros
+all higher planes. `neutron`, `prompt` and `photon` retain planes 1 through
+7 in their respective transfer block. `full` retains all the P7 planes.
+Each view scores 0.1–0.5, 0.5–2, 2–20 and 0.1–20 MeV in that order. The
+study checks zero direct gamma counts and that the three narrow bands sum
+to the broadband response in every converged solve.
+
+Load the script with `runpy.run_path` for parallel runs. Call
+`run_case(master, case="prompt", ray_count=16384, seed=9401)` with the parsed
+P7 JSON in each worker. The returned attempt records the case, seed, chord
+count, convergence status, iterations, residual if available, and eight
+signed rate rows in upper then lower view order. The CLI writes these
+records to `attempts.jsonl` and the channel rows to `rates.csv`. Failed
+solves keep their diagnostic record and use empty CSV fields for unavailable
+rates.
+
+Call `aggregate(attempts, ray_count=16384, seeds=range(9401, 9409))` with the
+full expected seed list. `summary.json` stores per-seed differences in counts/s
+and their means and standard errors by channel. The `full`, `neutron`,
+`prompt` and `photon` effects subtract the isotropic rate within each seed.
+The interaction subtracts the three lone effects from the full effect
+within that same seed. Each effect uses every required seed or has a
+`null` mean and standard error. A single complete seed gives a mean and a
+`null` standard error.
+
 ### Camera sampling study
 
 The [D039a study](../../examples/python/camera_convergence.py) measures

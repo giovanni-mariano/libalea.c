@@ -2563,3 +2563,116 @@ sampling standard errors of 3.9% and 5.4%. Neither a universal angular
 order nor subpercent absolute accuracy follows from this comparison.
 Keep photon orders separate. Next isolate neutron transfer, prompt
 production and photon scattering effects on the gamma channels.
+
+## D039d.3 Isolate angular effects in the gamma response
+
+2026-12-17 · Phase 6 · Follows D039d.2
+
+Use the [D039d P7 package](d039d/p7.json) and retain the same 64
+harmonic components per energy group in every solve. This isolates the
+effect of restoring angular information on the same numerical basis.
+The fully coupled P7 run also provides a direct check against D039d.1.
+This study does not select a gamma order for P9 neutron transport.
+
+Hold all attenuation, production budgets, excess and P0 matrices fixed.
+Start with higher moments zero in all three transfer blocks. Restore
+planes 1–7 for neutron transfer alone, prompt production alone or photon
+transfer alone. Finally restore all three together. The labels below
+refer to the angular moments restored. Every case includes neutron
+transport, prompt photon production and photon transport.
+
+For each seed and channel let B denote the isotropic response, N, Q
+and G the three separate runs, and F the full response. Report changes
+in counts/s relative to B. The interaction is
+
+\[
+I = (F-B) - [(N-B) + (Q-B) + (G-B)].
+\]
+
+This measures how much the combined change differs from the sum of
+the three separate changes. It includes all mixed effects. Form each
+difference before averaging over the eight seeds. Standard errors
+measure chord sampling at fixed material data. These are angular
+sensitivities, not fractions of the photon population.
+
+### Prompt photon check
+
+In the local Lib80x files the ACE photon angular locators (LANDP) were
+zero for all 963 channels. Reading the spectrum locators independently
+gave the following energy laws.
+
+| Proxy | Law 2 | Law 4 |
+| --- | ---: | ---: |
+| Fe-56 | 526 | 6 |
+| Cr-52 | 57 | 8 |
+| Ni-58 | 309 | 12 |
+| W-184 | 35 | 10 |
+
+The largest absolute prompt moment above P0 is 2.08 × 10⁻¹⁸ cm⁻¹.
+As a separate control for seed 9401, zero both the prompt production
+vector and transfer matrix with all remaining blocks at P7. All eight
+gamma rates become zero. The two broadband neutron rates remain
+34.0292 and 33.2251 counts/s. Isotropic emission still supplies the gamma
+signal. A library with anisotropic emission could give a different result.
+
+For a positive control on the same seed, start with both scattering
+blocks isotropic. Replace the prompt first moment by ±0.25 times P0
+in each group pair, setting degrees two through seven to zero. This
+gives nonnegative angular densities (1 ± 0.75μ)/2 in laboratory cosine.
+The forward bias increases broadband counts/s by 0.36550 and 0.26396
+in the upper and lower views. Reversing the bias reverses the change.
+The midpoint reproduces the isotropic result in every band within
+5.6 × 10⁻¹⁵ counts/s, as expected from the linear dependence on prompt
+production at fixed neutron and photon transport. These two artificial
+laws only test the implementation.
+
+### Camera study
+
+Use 16384 chords per seed, seeds 9401–9408, aperture quadrature
+16 × 32, tolerance 10⁻¹³ and at most 500 iterations per stage. Inject
+10⁶ isotropic 14.1 MeV neutrons/s, half in each plasma region.
+All bands have unit efficiency. To replay the five cases, run
+
+```sh
+ALEA_NUM_THREADS=1 python3 examples/python/camera_gamma_order.py plan/d039d/p7.json \
+    build/d039d-gamma-order --ray-count 16384 --sets 8 --seed 9401
+```
+
+All 40 runs converged. The [320 channel rates](d039d/gamma/rates.csv)
+come from parallel runs with explicit group masks and a separate neutron
+tally. The full P7 broadband responses matched D039d.1 exactly and
+the sum of the three gamma bands matched the broadband tally within
+3 × 10⁻¹⁴ counts/s. The example independently reproduced the five
+cases for seed 9401, including the zero direct rates. The
+[paired summary](d039d/gamma/summary.json) uses the example's aggregation
+routine. All means and standard errors were checked from the individual
+seed differences.
+
+![Changes in gamma count rates by angular block](d039d/gamma/gamma.png)
+
+Broadband results in counts/s for 0.1–20 MeV follow. Uncertainties
+on the changes are one paired standard error.
+
+| Quantity | Upper | Lower |
+| --- | ---: | ---: |
+| Isotropic rate | 0.91549 | 0.88419 |
+| Neutron transfer change | −0.03761 ± 0.00138 | −0.03981 ± 0.00147 |
+| Prompt angular change | 0 | 0 |
+| Photon transfer change | −0.02487 ± 0.00309 | −0.03007 ± 0.00291 |
+| Interaction | −0.00109 ± 0.00018 | −0.00099 ± 0.00020 |
+| Combined change | −0.06358 ± 0.00412 | −0.07087 ± 0.00415 |
+| Full P7 rate | 0.85191 | 0.81332 |
+
+The reduction from the isotropic mean is 6.94% above and 8.02% below.
+The 0.5–2 MeV band shows the largest relative change, 8.15% and 9.22%.
+Neutron and photon angular effects are comparable there. Above 2 MeV
+the neutron term is larger in both views. The interaction accounts for
+1.7% and 1.4% of the respective broadband changes. Adding the separate
+changes alone slightly understates the reduction.
+
+**Decision.** Retain anisotropic neutron and photon transfer in camera
+comparisons. For these four proxies P0 suffices for prompt emission.
+Keep higher prompt moments available for other data. The P0-to-P7 change
+measures sensitivity to isotropy. It does not determine the lowest
+adequate photon order. Next hold neutron transfer at P9, keep prompt
+production at P0 and vary photon order independently on the same seeds.

@@ -1,0 +1,1025 @@
+{
+  "cases": [
+    "isotropic",
+    "neutron",
+    "prompt",
+    "photon",
+    "full"
+  ],
+  "order": 7,
+  "ray_count": 16384,
+  "seeds": [
+    9401,
+    9402,
+    9403,
+    9404,
+    9405,
+    9406,
+    9407,
+    9408
+  ],
+  "expected_attempts": 40,
+  "recorded_attempts": 40,
+  "failed_attempts": 0,
+  "mode": "forward",
+  "max_iterations": 500,
+  "tolerance": 1e-13,
+  "cosine_bins": 16,
+  "direction_azimuths": 32,
+  "source_energy_mev": 14.1,
+  "source_emission_per_s": 1000000.0,
+  "max_abs_broadband_error_counts_per_s": 2.9976021664879227e-14,
+  "effects": {
+    "full": {
+      "required_cases": [
+        "isotropic",
+        "full"
+      ],
+      "expected_pairs": 8,
+      "successful_pairs": 8,
+      "missing_seeds": [],
+      "failed_seeds": [],
+      "seed_differences": [
+        {
+          "seed": 9401,
+          "difference_counts_per_s": [
+            -0.005647390758492493,
+            -0.03305204382180338,
+            -0.010942231451953666,
+            -0.04964166603227005,
+            -0.009605692458934084,
+            -0.05258474156354592,
+            -0.0176252897678634,
+            -0.0798157237903313
+          ]
+        },
+        {
+          "seed": 9402,
+          "difference_counts_per_s": [
+            -0.007095802621747305,
+            -0.04118430483534147,
+            -0.012741300568075375,
+            -0.06102140802518419,
+            -0.008302411252743808,
+            -0.039769718703155654,
+            -0.013660581361982366,
+            -0.061732711317875166
+          ]
+        },
+        {
+          "seed": 9403,
+          "difference_counts_per_s": [
+            -0.010346791306891326,
+            -0.0480521637244441,
+            -0.014471592784299325,
+            -0.07287054781562907,
+            -0.010707789682441848,
+            -0.052370498745435035,
+            -0.017179586960946486,
+            -0.08025787538882534
+          ]
+        },
+        {
+          "seed": 9404,
+          "difference_counts_per_s": [
+            -0.004856223107305352,
+            -0.02891465210473032,
+            -0.008384689470751994,
+            -0.04215556468280368,
+            -0.010656357346917,
+            -0.052563684845701064,
+            -0.01711341692205076,
+            -0.0803334591146806
+          ]
+        },
+        {
+          "seed": 9405,
+          "difference_counts_per_s": [
+            -0.008154634380409101,
+            -0.048021102718590725,
+            -0.014980932982694956,
+            -0.07115667008167292,
+            -0.008731188347695831,
+            -0.04558876319698918,
+            -0.014524453037578211,
+            -0.06884440458226004
+          ]
+        },
+        {
+          "seed": 9406,
+          "difference_counts_per_s": [
+            -0.009747909737632413,
+            -0.046943155362594136,
+            -0.014050720704381792,
+            -0.07074178580459634,
+            -0.012421893776182719,
+            -0.0546730718798521,
+            -0.016319695278921992,
+            -0.08341466093495176
+          ]
+        },
+        {
+          "seed": 9407,
+          "difference_counts_per_s": [
+            -0.00805080450135194,
+            -0.046625860162393895,
+            -0.016329222959758416,
+            -0.07100588762351012,
+            -0.005502052030159854,
+            -0.03394543015125773,
+            -0.012669234253542216,
+            -0.05211671643495597
+          ]
+        },
+        {
+          "seed": 9408,
+          "difference_counts_per_s": [
+            -0.009848219741587644,
+            -0.044750258631283124,
+            -0.015408512102661032,
+            -0.07000699047553716,
+            -0.0082829423334633,
+            -0.0379292578530529,
+            -0.014243735715381789,
+            -0.0604559359019059
+          ]
+        }
+      ],
+      "channels": [
+        {
+          "view": "upper",
+          "species": "photon",
+          "low_mev": 0.1,
+          "high_mev": 0.5,
+          "mean_difference_counts_per_s": -0.007968472019427197,
+          "standard_error_counts_per_s": 0.0007100396263564867
+        },
+        {
+          "view": "upper",
+          "species": "photon",
+          "low_mev": 0.5,
+          "high_mev": 2,
+          "mean_difference_counts_per_s": -0.04219294267014764,
+          "standard_error_counts_per_s": 0.0025978681037539305
+        },
+        {
+          "view": "upper",
+          "species": "photon",
+          "low_mev": 2,
+          "high_mev": 20,
+          "mean_difference_counts_per_s": -0.01341365037807207,
+          "standard_error_counts_per_s": 0.0009288234287484682
+        },
+        {
+          "view": "upper",
+          "species": "photon",
+          "low_mev": 0.1,
+          "high_mev": 20,
+          "mean_difference_counts_per_s": -0.06357506506765044,
+          "standard_error_counts_per_s": 0.004121570388654341
+        },
+        {
+          "view": "lower",
+          "species": "photon",
+          "low_mev": 0.1,
+          "high_mev": 0.5,
+          "mean_difference_counts_per_s": -0.009276290903567306,
+          "standard_error_counts_per_s": 0.000737203860456582
+        },
+        {
+          "view": "lower",
+          "species": "photon",
+          "low_mev": 0.5,
+          "high_mev": 2,
+          "mean_difference_counts_per_s": -0.0461781458673737,
+          "standard_error_counts_per_s": 0.002839225801470549
+        },
+        {
+          "view": "lower",
+          "species": "photon",
+          "low_mev": 2,
+          "high_mev": 20,
+          "mean_difference_counts_per_s": -0.015416999162283403,
+          "standard_error_counts_per_s": 0.0006612266445351888
+        },
+        {
+          "view": "lower",
+          "species": "photon",
+          "low_mev": 0.1,
+          "high_mev": 20,
+          "mean_difference_counts_per_s": -0.07087143593322326,
+          "standard_error_counts_per_s": 0.004146459753101202
+        }
+      ]
+    },
+    "neutron": {
+      "required_cases": [
+        "isotropic",
+        "neutron"
+      ],
+      "expected_pairs": 8,
+      "successful_pairs": 8,
+      "missing_seeds": [],
+      "failed_seeds": [],
+      "seed_differences": [
+        {
+          "seed": 9401,
+          "difference_counts_per_s": [
+            -0.0027859075631462282,
+            -0.017601228641380362,
+            -0.010684723822740994,
+            -0.031071860027283127,
+            -0.004946411163747819,
+            -0.02511432897136273,
+            -0.014530244150424726,
+            -0.04459098428552477
+          ]
+        },
+        {
+          "seed": 9402,
+          "difference_counts_per_s": [
+            -0.004034531971121372,
+            -0.02056109000499834,
+            -0.01173478922389301,
+            -0.036330411200017676,
+            -0.004005809621324755,
+            -0.020637803428542822,
+            -0.011873804459613807,
+            -0.03651741750946602
+          ]
+        },
+        {
+          "seed": 9403,
+          "difference_counts_per_s": [
+            -0.004241888367670726,
+            -0.02161199861816432,
+            -0.012351404834914537,
+            -0.03820529182072252,
+            -0.0047560264270465336,
+            -0.023976619780634145,
+            -0.013801610359191474,
+            -0.04253425656687182
+          ]
+        },
+        {
+          "seed": 9404,
+          "difference_counts_per_s": [
+            -0.003317284864182396,
+            -0.01866180594529887,
+            -0.010873996634302774,
+            -0.032853087443787676,
+            -0.004464077797362118,
+            -0.024270967617858852,
+            -0.014358358020244821,
+            -0.04309340343544976
+          ]
+        },
+        {
+          "seed": 9405,
+          "difference_counts_per_s": [
+            -0.004526952112555854,
+            -0.02235090189850719,
+            -0.012764034351903625,
+            -0.03964188836293003,
+            -0.004209125218576304,
+            -0.02195402472050667,
+            -0.012712644486472913,
+            -0.038875794425543675
+          ]
+        },
+        {
+          "seed": 9406,
+          "difference_counts_per_s": [
+            -0.0047547050136763636,
+            -0.02248190619661422,
+            -0.01246869335806991,
+            -0.039705304568323885,
+            -0.0051262152095015445,
+            -0.02428284264424263,
+            -0.013564049805164319,
+            -0.0429731076589025
+          ]
+        },
+        {
+          "seed": 9407,
+          "difference_counts_per_s": [
+            -0.004592680122283324,
+            -0.023700832953690187,
+            -0.013694976976421136,
+            -0.04198849005240746,
+            -0.003048756073735809,
+            -0.018395153825034538,
+            -0.011178695643953074,
+            -0.03262260554273111
+          ]
+        },
+        {
+          "seed": 9408,
+          "difference_counts_per_s": [
+            -0.004573915709890658,
+            -0.023218668520217922,
+            -0.01332071144619651,
+            -0.04111329567632105,
+            -0.0038669675029834316,
+            -0.02103226452663154,
+            -0.01240219317452762,
+            -0.03730142520415736
+          ]
+        }
+      ],
+      "channels": [
+        {
+          "view": "upper",
+          "species": "photon",
+          "low_mev": 0.1,
+          "high_mev": 0.5,
+          "mean_difference_counts_per_s": -0.004103483215565865,
+          "standard_error_counts_per_s": 0.0002479220712138298
+        },
+        {
+          "view": "upper",
+          "species": "photon",
+          "low_mev": 0.5,
+          "high_mev": 2,
+          "mean_difference_counts_per_s": -0.021273554097358927,
+          "standard_error_counts_per_s": 0.0007702654723929859
+        },
+        {
+          "view": "upper",
+          "species": "photon",
+          "low_mev": 2,
+          "high_mev": 20,
+          "mean_difference_counts_per_s": -0.012236666331055312,
+          "standard_error_counts_per_s": 0.000381824032190258
+        },
+        {
+          "view": "upper",
+          "species": "photon",
+          "low_mev": 0.1,
+          "high_mev": 20,
+          "mean_difference_counts_per_s": -0.03761370364397418,
+          "standard_error_counts_per_s": 0.0013844172882707775
+        },
+        {
+          "view": "lower",
+          "species": "photon",
+          "low_mev": 0.1,
+          "high_mev": 0.5,
+          "mean_difference_counts_per_s": -0.004302923626784789,
+          "standard_error_counts_per_s": 0.00023841840927402
+        },
+        {
+          "view": "lower",
+          "species": "photon",
+          "low_mev": 0.5,
+          "high_mev": 2,
+          "mean_difference_counts_per_s": -0.02245800068935174,
+          "standard_error_counts_per_s": 0.0008246832641386289
+        },
+        {
+          "view": "lower",
+          "species": "photon",
+          "low_mev": 2,
+          "high_mev": 20,
+          "mean_difference_counts_per_s": -0.013052700012449094,
+          "standard_error_counts_per_s": 0.0004257495246940026
+        },
+        {
+          "view": "lower",
+          "species": "photon",
+          "low_mev": 0.1,
+          "high_mev": 20,
+          "mean_difference_counts_per_s": -0.03981362432858088,
+          "standard_error_counts_per_s": 0.0014683001212485807
+        }
+      ]
+    },
+    "prompt": {
+      "required_cases": [
+        "isotropic",
+        "prompt"
+      ],
+      "expected_pairs": 8,
+      "successful_pairs": 8,
+      "missing_seeds": [],
+      "failed_seeds": [],
+      "seed_differences": [
+        {
+          "seed": 9401,
+          "difference_counts_per_s": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "seed": 9402,
+          "difference_counts_per_s": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "seed": 9403,
+          "difference_counts_per_s": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "seed": 9404,
+          "difference_counts_per_s": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "seed": 9405,
+          "difference_counts_per_s": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "seed": 9406,
+          "difference_counts_per_s": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "seed": 9407,
+          "difference_counts_per_s": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "seed": 9408,
+          "difference_counts_per_s": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        }
+      ],
+      "channels": [
+        {
+          "view": "upper",
+          "species": "photon",
+          "low_mev": 0.1,
+          "high_mev": 0.5,
+          "mean_difference_counts_per_s": 0.0,
+          "standard_error_counts_per_s": 0.0
+        },
+        {
+          "view": "upper",
+          "species": "photon",
+          "low_mev": 0.5,
+          "high_mev": 2,
+          "mean_difference_counts_per_s": 0.0,
+          "standard_error_counts_per_s": 0.0
+        },
+        {
+          "view": "upper",
+          "species": "photon",
+          "low_mev": 2,
+          "high_mev": 20,
+          "mean_difference_counts_per_s": 0.0,
+          "standard_error_counts_per_s": 0.0
+        },
+        {
+          "view": "upper",
+          "species": "photon",
+          "low_mev": 0.1,
+          "high_mev": 20,
+          "mean_difference_counts_per_s": 0.0,
+          "standard_error_counts_per_s": 0.0
+        },
+        {
+          "view": "lower",
+          "species": "photon",
+          "low_mev": 0.1,
+          "high_mev": 0.5,
+          "mean_difference_counts_per_s": 0.0,
+          "standard_error_counts_per_s": 0.0
+        },
+        {
+          "view": "lower",
+          "species": "photon",
+          "low_mev": 0.5,
+          "high_mev": 2,
+          "mean_difference_counts_per_s": 0.0,
+          "standard_error_counts_per_s": 0.0
+        },
+        {
+          "view": "lower",
+          "species": "photon",
+          "low_mev": 2,
+          "high_mev": 20,
+          "mean_difference_counts_per_s": 0.0,
+          "standard_error_counts_per_s": 0.0
+        },
+        {
+          "view": "lower",
+          "species": "photon",
+          "low_mev": 0.1,
+          "high_mev": 20,
+          "mean_difference_counts_per_s": 0.0,
+          "standard_error_counts_per_s": 0.0
+        }
+      ]
+    },
+    "photon": {
+      "required_cases": [
+        "isotropic",
+        "photon"
+      ],
+      "expected_pairs": 8,
+      "successful_pairs": 8,
+      "missing_seeds": [],
+      "failed_seeds": [],
+      "seed_differences": [
+        {
+          "seed": 9401,
+          "difference_counts_per_s": [
+            -0.0026987858526952013,
+            -0.014093567259527706,
+            -6.43088130141134e-05,
+            -0.016856661925258698,
+            -0.00467268815408961,
+            -0.026678172280787726,
+            -0.0030154320600773443,
+            -0.034366292494943496
+          ]
+        },
+        {
+          "seed": 9402,
+          "difference_counts_per_s": [
+            -0.0029012497345142357,
+            -0.01979219592764886,
+            -0.0009038552920572207,
+            -0.023597300954243727,
+            -0.004196677467238841,
+            -0.01819793655384333,
+            -0.0017150386846659371,
+            -0.024109652705736728
+          ]
+        },
+        {
+          "seed": 9403,
+          "difference_counts_per_s": [
+            -0.006066693950567331,
+            -0.02574507975450846,
+            -0.0020515181051763975,
+            -0.033863291810257046,
+            -0.00593264277469667,
+            -0.02772655194571716,
+            -0.003352411451850723,
+            -0.037011606172275946
+          ]
+        },
+        {
+          "seed": 9404,
+          "difference_counts_per_s": [
+            -0.0013348838328734458,
+            -0.008907706173370666,
+            0.0027592349444064412,
+            -0.0074833550618678135,
+            -0.006178010963694094,
+            -0.027404940842379766,
+            -0.0026292652030241725,
+            -0.03621221700909938
+          ]
+        },
+        {
+          "seed": 9405,
+          "difference_counts_per_s": [
+            -0.003590477888693294,
+            -0.025084819365813804,
+            -0.002120223456699266,
+            -0.030795520711168423,
+            -0.004471111543158907,
+            -0.022870425271503736,
+            -0.0016998057215279472,
+            -0.02904134253618529
+          ]
+        },
+        {
+          "seed": 9406,
+          "difference_counts_per_s": [
+            -0.005004312678014322,
+            -0.024250220992244997,
+            -0.0015587351667842864,
+            -0.030813268837034613,
+            -0.0073864609852370144,
+            -0.030336340111109916,
+            -0.002779239474065387,
+            -0.040502040570396636
+          ]
+        },
+        {
+          "seed": 9407,
+          "difference_counts_per_s": [
+            -0.0033623897032184907,
+            -0.021903220526197642,
+            -0.002531988041804989,
+            -0.027797598271229074,
+            -0.0022663859508961215,
+            -0.014091230780728936,
+            -0.0013689627141822425,
+            -0.017726579445797697
+          ]
+        },
+        {
+          "seed": 9408,
+          "difference_counts_per_s": [
+            -0.005214442727299817,
+            -0.020515548350035995,
+            -0.0019971330141258514,
+            -0.027727124091481148,
+            -0.0042915817417413515,
+            -0.015582525025300331,
+            -0.0017267938523367055,
+            -0.02160090061937081
+          ]
+        }
+      ],
+      "channels": [
+        {
+          "view": "upper",
+          "species": "photon",
+          "low_mev": 0.1,
+          "high_mev": 0.5,
+          "mean_difference_counts_per_s": -0.0037716545459845173,
+          "standard_error_counts_per_s": 0.0005495958847353281
+        },
+        {
+          "view": "upper",
+          "species": "photon",
+          "low_mev": 0.5,
+          "high_mev": 2,
+          "mean_difference_counts_per_s": -0.020036544793668516,
+          "standard_error_counts_per_s": 0.0020648900642434623
+        },
+        {
+          "view": "upper",
+          "species": "photon",
+          "low_mev": 2,
+          "high_mev": 20,
+          "mean_difference_counts_per_s": -0.0010585658681569604,
+          "standard_error_counts_per_s": 0.0006124191928526279
+        },
+        {
+          "view": "upper",
+          "species": "photon",
+          "low_mev": 0.1,
+          "high_mev": 20,
+          "mean_difference_counts_per_s": -0.024866765207817568,
+          "standard_error_counts_per_s": 0.00309428106096789
+        },
+        {
+          "view": "lower",
+          "species": "photon",
+          "low_mev": 0.1,
+          "high_mev": 0.5,
+          "mean_difference_counts_per_s": -0.004924444947594076,
+          "standard_error_counts_per_s": 0.0005495736207063237
+        },
+        {
+          "view": "lower",
+          "species": "photon",
+          "low_mev": 0.5,
+          "high_mev": 2,
+          "mean_difference_counts_per_s": -0.022861015351421363,
+          "standard_error_counts_per_s": 0.0021810949403209554
+        },
+        {
+          "view": "lower",
+          "species": "photon",
+          "low_mev": 2,
+          "high_mev": 20,
+          "mean_difference_counts_per_s": -0.0022858686452163074,
+          "standard_error_counts_per_s": 0.0002623285157605594
+        },
+        {
+          "view": "lower",
+          "species": "photon",
+          "low_mev": 0.1,
+          "high_mev": 20,
+          "mean_difference_counts_per_s": -0.030071328944225748,
+          "standard_error_counts_per_s": 0.0029089390030577274
+        }
+      ]
+    },
+    "interaction": {
+      "required_cases": [
+        "isotropic",
+        "neutron",
+        "prompt",
+        "photon",
+        "full"
+      ],
+      "expected_pairs": 8,
+      "successful_pairs": 8,
+      "missing_seeds": [],
+      "failed_seeds": [],
+      "seed_differences": [
+        {
+          "seed": 9401,
+          "difference_counts_per_s": [
+            -0.00016269734265106361,
+            -0.0013572479208953103,
+            -0.00019319881619855872,
+            -0.0017131440797282238,
+            1.340685890334481e-05,
+            -0.0007922403113954646,
+            -7.961355736132991e-05,
+            -0.0008584470098630392
+          ]
+        },
+        {
+          "seed": 9402,
+          "difference_counts_per_s": [
+            -0.00016002091611169722,
+            -0.0008310189026942694,
+            -0.00010265605212514406,
+            -0.001093695870922784,
+            -9.992416418021233e-05,
+            -0.0009339787207695016,
+            -7.173821770262157e-05,
+            -0.0011056411026724167
+          ]
+        },
+        {
+          "seed": 9403,
+          "difference_counts_per_s": [
+            -3.820898865326827e-05,
+            -0.0006950853517713185,
+            -6.866984420839106e-05,
+            -0.0008019641846495063,
+            -1.9120480698645026e-05,
+            -0.0006673270190837299,
+            -2.5565149904288598e-05,
+            -0.0007120126496775736
+          ]
+        },
+        {
+          "seed": 9404,
+          "difference_counts_per_s": [
+            -0.0002040544102495101,
+            -0.0013451399860607838,
+            -0.00026992778085566105,
+            -0.0018191221771481914,
+            -1.4268585860788274e-05,
+            -0.0008877763854624465,
+            -0.0001257936987817676,
+            -0.0010278386701314535
+          ]
+        },
+        {
+          "seed": 9405,
+          "difference_counts_per_s": [
+            -3.720437915995245e-05,
+            -0.0005853814542697289,
+            -9.667517409206461e-05,
+            -0.0007192610075744676,
+            -5.095158596062077e-05,
+            -0.0007643132049787726,
+            -0.00011200282957735119,
+            -0.0009272676205310804
+          ]
+        },
+        {
+          "seed": 9406,
+          "difference_counts_per_s": [
+            1.110795405827314e-05,
+            -0.00021102817373491733,
+            -2.3292179527595325e-05,
+            -0.00022321239923783764,
+            9.078241855584035e-05,
+            -5.388912449955097e-05,
+            2.359400030771397e-05,
+            6.048729434737776e-05
+          ]
+        },
+        {
+          "seed": 9407,
+          "difference_counts_per_s": [
+            -9.573467585012596e-05,
+            -0.0010218066825060657,
+            -0.00010225794153229106,
+            -0.0012197992998735918,
+            -0.0001869100055279238,
+            -0.001459045545494253,
+            -0.00012157589540690017,
+            -0.0017675314464271619
+          ]
+        },
+        {
+          "seed": 9408,
+          "difference_counts_per_s": [
+            -5.9861304397168524e-05,
+            -0.0010160417610292072,
+            -9.066764233867097e-05,
+            -0.0011665707077349596,
+            -0.00012439308873851695,
+            -0.00131446830112103,
+            -0.00011474868851746312,
+            -0.0015536100783777318
+          ]
+        }
+      ],
+      "channels": [
+        {
+          "view": "upper",
+          "species": "photon",
+          "low_mev": 0.1,
+          "high_mev": 0.5,
+          "mean_difference_counts_per_s": -9.333425787681413e-05,
+          "standard_error_counts_per_s": 2.6639469543764798e-05
+        },
+        {
+          "view": "upper",
+          "species": "photon",
+          "low_mev": 0.5,
+          "high_mev": 2,
+          "mean_difference_counts_per_s": -0.0008828437791202001,
+          "standard_error_counts_per_s": 0.00013716443148311476
+        },
+        {
+          "view": "upper",
+          "species": "photon",
+          "low_mev": 2,
+          "high_mev": 20,
+          "mean_difference_counts_per_s": -0.00011841817885979711,
+          "standard_error_counts_per_s": 2.7328557868782938e-05
+        },
+        {
+          "view": "upper",
+          "species": "photon",
+          "low_mev": 0.1,
+          "high_mev": 20,
+          "mean_difference_counts_per_s": -0.0010945962158586953,
+          "standard_error_counts_per_s": 0.00018488490913098326
+        },
+        {
+          "view": "lower",
+          "species": "photon",
+          "low_mev": 0.1,
+          "high_mev": 0.5,
+          "mean_difference_counts_per_s": -4.892232918844025e-05,
+          "standard_error_counts_per_s": 3.071560671091926e-05
+        },
+        {
+          "view": "lower",
+          "species": "photon",
+          "low_mev": 0.5,
+          "high_mev": 2,
+          "mean_difference_counts_per_s": -0.0008591298266005937,
+          "standard_error_counts_per_s": 0.00015073156619816567
+        },
+        {
+          "view": "lower",
+          "species": "photon",
+          "low_mev": 2,
+          "high_mev": 20,
+          "mean_difference_counts_per_s": -7.843050461800102e-05,
+          "standard_error_counts_per_s": 1.880389399497005e-05
+        },
+        {
+          "view": "lower",
+          "species": "photon",
+          "low_mev": 0.1,
+          "high_mev": 20,
+          "mean_difference_counts_per_s": -0.000986482660416635,
+          "standard_error_counts_per_s": 0.0001954372017320162
+        }
+      ]
+    }
+  },
+  "master_file": "p7.json",
+  "master_sha256": "fd93b0646deb0b52edfe483e460b1d38fbbf244dca5f50fe56ab009eea649578",
+  "material_metadata": {
+    "coefficient_units": "cm^-1",
+    "source_neutron_energy_mev": 14.1,
+    "source_neutron_group": 3,
+    "libraries": {
+      "neutron": "ENDF/B-VIII.0 Lib80x",
+      "photoatomic": "eprdata14"
+    },
+    "spectra": {
+      "neutron": "flat in energy",
+      "photon": "flat in energy"
+    },
+    "subdivisions": 1,
+    "samples_per_energy": 4,
+    "source_neutron_samples": 1024,
+    "seeds": {
+      "neutron_production": 4101,
+      "prompt_photon": 4102,
+      "photoatomic": 4103
+    },
+    "materials": [
+      {
+        "name": "panel",
+        "density_g_cm3": 7.9,
+        "composition": [
+          {
+            "proxy_isotope": "Fe56",
+            "weight_fraction": 0.7,
+            "number_density_atoms_per_barn_cm": 0.059537812337758164,
+            "neutron_ace_id": "26056.00c",
+            "neutron_kT_mev": 2.5301e-08,
+            "neutron_awr": 55.45443,
+            "photoatomic_ace_id": "26000.14p",
+            "photoatomic_kT_mev": 0
+          },
+          {
+            "proxy_isotope": "Cr52",
+            "weight_fraction": 0.18,
+            "number_density_atoms_per_barn_cm": 0.016487201848612666,
+            "neutron_ace_id": "24052.00c",
+            "neutron_kT_mev": 2.5301e-08,
+            "neutron_awr": 51.494,
+            "photoatomic_ace_id": "24000.14p",
+            "photoatomic_kT_mev": 0
+          },
+          {
+            "proxy_isotope": "Ni58",
+            "weight_fraction": 0.12,
+            "number_density_atoms_per_barn_cm": 0.009854010376318355,
+            "neutron_ace_id": "28058.00c",
+            "neutron_kT_mev": 2.5301e-08,
+            "neutron_awr": 57.438,
+            "photoatomic_ace_id": "28000.14p",
+            "photoatomic_kT_mev": 0
+          }
+        ]
+      },
+      {
+        "name": "collimator",
+        "density_g_cm3": 19.25,
+        "composition": [
+          {
+            "proxy_isotope": "W184",
+            "weight_fraction": 1,
+            "number_density_atoms_per_barn_cm": 0.06302007875483688,
+            "neutron_ace_id": "74184.00c",
+            "neutron_kT_mev": 2.5301e-08,
+            "neutron_awr": 182.371,
+            "photoatomic_ace_id": "74000.14p",
+            "photoatomic_kT_mev": 0
+          }
+        ]
+      }
+    ]
+  },
+  "libalea": "0.1.0"
+}
