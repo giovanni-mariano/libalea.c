@@ -180,6 +180,18 @@ with inner products over energy and direction.
 
 ## Python workflow
 
+Start with the [two-view tokamak diagnostics notebook](../examples/python/08_tokamak_diagnostics.ipynb)
+to follow a calculation from camera geometry to detector rates, plasma
+profiles, spatial response and an absorption perturbation. The notebook
+distinguishes the evaluated material calculation from the synthetic model
+used to explore transport paths.
+
+For a synthetic inverse problem, open the
+[eleven-view fan camera](../examples/python/09_fan_camera_reconstruction.ipynb).
+It uses a scaled torus with a diagnostic port, generates counts with
+forward transport and reconstructs the vertical neutron emission profile
+using an adjoint response matrix. The radial dependence is prescribed.
+
 To see where the detector is sensitive to emission, open the
 [spatial Green function notebook](../examples/python/05_plasma_green.ipynb)
 or view the [R–Z maps](tokamak_camera_green.png). Each map assumes isotropic

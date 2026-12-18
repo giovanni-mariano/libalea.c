@@ -83,6 +83,27 @@ a fresh native query each time.
 
 ## Random Ray diagnostics
 
+For an end-to-end example, start with the
+[two-view tokamak diagnostics notebook](../../examples/python/08_tokamak_diagnostics.ipynb).
+It uses the [processed material data](../../plan/tokamak_camera_materials.json)
+to calculate neutron and gamma rates, then reuses Green functions to vary
+the plasma profile. A separate synthetic model illustrates spatial response
+and absorption sensitivity. Use a kernel with the current PyAlea build,
+NumPy and Matplotlib. From the repository root, launch JupyterLab with
+
+```sh
+python3 -m jupyterlab examples/python/08_tokamak_diagnostics.ipynb
+```
+
+For an inverse problem, open the
+[fan camera reconstruction notebook](../../examples/python/09_fan_camera_reconstruction.ipynb).
+It builds a different camera with eleven angled bores, scores neutrons
+and photons separately and fits the emission in eight horizontal plasma
+bands. The notebook uses [fan_camera.py](../../examples/python/fan_camera.py)
+for geometry and transport inputs and [fan_inversion.py](../../examples/python/fan_inversion.py)
+for the source basis and nonnegative fit. Run it from a checkout with the
+same Python environment as notebook 08. The fit requires only NumPy.
+
 The [camera example](../../examples/python/03_random_ray_camera.py) builds a toroidal
 source, two collimator bores and four detector responses. It uses synthetic
 multigroup data and only requires PyAlea and NumPy. From the repository root
