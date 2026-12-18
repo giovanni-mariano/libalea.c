@@ -830,7 +830,29 @@ static int tr_tally_surface(alea_tally_plan_t* plan, const alea_tally_spec_t* sp
         return -1;
     }
     int history = tr_name(item, "history", tr_surface_histories, 3, ALEA_TALLY_ANY_HISTORY);
-    if (history < 0 || tr_tally_forbid(item, incompatible) < 0 ||
+    if (history < 0) return -1;
+
+    int next_event = 0;
+    PyObject* estimator = PyDict_GetItemString(item, "estimator");
+    if (estimator) {
+        if (!PyUnicode_Check(estimator)) {
+            PyErr_SetString(PyExc_TypeError, "estimator must be a string");
+            return -1;
+        }
+        Py_ssize_t length = PyUnicode_GET_LENGTH(estimator);
+        next_event = length == sizeof("next_event") - 1 &&
+            PyUnicode_CompareWithASCIIString(estimator, "next_event") == 0;
+        if (!next_event && (length != sizeof("crossing") - 1 ||
+                            PyUnicode_CompareWithASCIIString(estimator, "crossing") != 0)) {
+            PyErr_Format(PyExc_ValueError, "unknown estimator: %R", estimator);
+            return -1;
+        }
+    }
+    if (next_event && (shape != ALEA_TALLY_DISK || history != ALEA_TALLY_COLLIDED)) {
+        PyErr_SetString(PyExc_ValueError, "next_event estimator requires disk shape and collided history");
+        return -1;
+    }
+    if (tr_tally_forbid(item, incompatible) < 0 ||
         tr_tally_surface_geometry(item, shape) < 0) return -1;
 
     alea_tally_surface_t surface = {0};
@@ -873,7 +895,9 @@ static int tr_tally_surface(alea_tally_plan_t* plan, const alea_tally_spec_t* sp
     surface.mu_edges = mu_edges;
     surface.mu_bin_count = mu_edges ? mu_count - 1 : 0;
     surface.response = response;
-    alea_error_t err = alea_tally_plan_add_surface(plan, spec, &surface, NULL);
+    alea_error_t err = next_event ?
+        alea_tally_plan_add_next_event_disk(plan, spec, &surface, NULL) :
+        alea_tally_plan_add_surface(plan, spec, &surface, NULL);
     if (err == ALEA_OK) status = 0;
     else PyErr_Format(PyExc_ValueError, "invalid surface tally: %s", alea_error_string(err));
 done:
@@ -901,7 +925,8 @@ static int tr_tally(alea_tally_plan_t* plan, PyObject* item) {
     }
     if (domain != ALEA_TALLY_SURFACE) {
         static const char* const surface_only[] = {
-            "shape", "history", "mu_min", "mu_edges", "response", "mu_bin_count", NULL
+            "shape", "history", "mu_min", "mu_edges", "response", "mu_bin_count",
+            "estimator", NULL
         };
         if (tr_tally_forbid(item, surface_only) < 0 ||
             tr_tally_surface_geometry(item, -1) < 0 ||
@@ -981,7 +1006,10 @@ static int tr_result_surface(PyObject* tally, const alea_tally_results_t* result
         PyErr_Format(PyExc_RuntimeError, "could not read surface tally: %s", alea_error_string(err));
         return -1;
     }
-    if (dict_set_new(tally, "shape", PyUnicode_FromString(tr_surface_shapes[s.shape])) < 0 ||
+    const char* estimator = alea_tally_results_is_next_event(results, index) ?
+        "next_event" : "crossing";
+    if (dict_set_new(tally, "estimator", PyUnicode_FromString(estimator)) < 0 ||
+        dict_set_new(tally, "shape", PyUnicode_FromString(tr_surface_shapes[s.shape])) < 0 ||
         dict_set_new(tally, "history", PyUnicode_FromString(tr_surface_histories[s.history])) < 0 ||
         dict_set_new(tally, "mu_min", PyFloat_FromDouble(s.mu_min)) < 0 ||
         dict_set_new(tally, "mu_bin_count", PyLong_FromSize_t(s.mu_bin_count)) < 0 ||

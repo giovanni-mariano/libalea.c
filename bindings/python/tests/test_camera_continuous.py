@@ -81,7 +81,8 @@ def test_d038_geometry_and_composition(camera):
     ("photon", .1, 1., 0, -.45, (7,)),
     ("photon", 20., 1., 0, -.45, ()),
 ])
-def test_camera_surface_scoring(camera, tmp_path, particle, energy, mu, y, z, accepted):
+@pytest.mark.parametrize("next_event", [False, True])
+def test_camera_surface_scoring(camera, tmp_path, particle, energy, mu, y, z, accepted, next_event):
     path = tmp_path / "xsdir"
     path.write_text("directory\n1001.80c 1.0 dummy.ace 0 1 1 1 0 0 2.5301e-8\n")
     xsdir = pyalea.XsDir(str(path))
@@ -91,13 +92,17 @@ def test_camera_surface_scoring(camera, tmp_path, particle, energy, mu, y, z, ac
     source = dict(particle=particle, energy=energy,
                   space=dict(type="point", position=[p - .1 * d for p, d in zip(target, direction)]),
                   angle=dict(type="monodirectional", direction=direction))
+    tallies = camera["camera_tallies"](next_event)
     result = pyalea.transport_run(system, xsdir, dict(
-        source=source, coupled=True, histories=3, tallies=camera["camera_tallies"]()))
+        source=source, coupled=True, histories=3, tallies=tallies))
     assert result["histories"] == result["leaked"] == 3
     assert result["collisions"] == result["photon_collisions"] == 0
-    expected = [3 if index in accepted else 0 for index in range(8)]
+    expected = [3 if index in accepted else 0 for index in range(len(tallies))]
     assert [tally["sum"][0] for tally in result["tallies"]] == expected
     assert [tally["sum_squared"][0] for tally in result["tallies"]] == expected
+    if next_event:
+        assert [tally["estimator"] for tally in result["tallies"]] == (
+            ["crossing"] * 8 + ["next_event"] * 4)
 
 
 def test_pool_history_moments(camera):
@@ -132,13 +137,53 @@ def test_pool_history_moments(camera):
         pool([chunks[0], *chunks], 5)
 
 
+def test_pool_next_event_comparison(camera):
+    scores = np.zeros((5, 12))
+    scores[:, 2] = [0, 1, 2, 0, 4]
+    scores[:, 3] = [0, 0, 0, 0, 2]
+    scores[:, 6] = [1, 0, 0, 0, 0]
+    scores[:, 8] = [1, 1, 2, 1, 2]
+    scores[:, 9] = .5
+    scores[:, 11] = [0, 0, .5, 0, 0]
+    chunks = []
+    for offset, count in camera["history_chunks"](5, 2):
+        batch = scores[offset:offset + count]
+        chunks.append(dict(history_offset=offset, histories=count,
+                           sums=batch.sum(axis=0), sums_squared=(batch**2).sum(axis=0)))
+    rates = camera["pool_rates"](chunks, 5, next_event=True)
+    comparison = camera["compare_next_event"](rates[:8], rates[8:], 5)
+    for row, analogue, next_event in zip(comparison, scores[:, [2, 3, 6, 7]].T, scores[:, 8:].T):
+        assert row["histories"] == 5
+        for estimator, values in (("analogue", analogue), ("next_event", next_event)):
+            assert row[f"{estimator}_sum"] == pytest.approx(values.sum())
+            assert row[f"{estimator}_sum_squared"] == pytest.approx((values**2).sum())
+            assert row[f"{estimator}_counts_per_s"] == pytest.approx(1e6 * values.mean())
+            error = row[f"{estimator}_standard_error_per_s"]
+            if values.any():
+                assert error == pytest.approx(1e6 * values.std(ddof=1) / math.sqrt(5))
+            else:
+                assert error is None
+    assert comparison[0]["variance_gain"] == pytest.approx(scores[:, 2].var() / scores[:, 8].var())
+    assert [row["variance_gain"] for row in comparison[1:]] == [None] * 3
+
+    single = dict(history_offset=0, histories=1, sums=scores[0], sums_squared=scores[0]**2)
+    rates = camera["pool_rates"]([single], 1, next_event=True)
+    row = camera["compare_next_event"](rates[:8], rates[8:], 1)[0]
+    assert row["next_event_counts_per_s"] == 1e6
+    assert row["next_event_standard_error_per_s"] is row["variance_gain"] is None
+    with pytest.raises(RuntimeError, match="unexpected surface tally layout at history offset 3"):
+        camera["pool_rates"]([chunks[0], chunks[1] | {"sums_squared": [0.] * 8}], 5,
+                             next_event=True)
+
+
 @pytest.mark.parametrize(("bias_args", "expected_bias"), [
     ([], None),
     (["--bias-fraction", "0", "--bias-target", "apertures"], None),
     (["--bias-fraction", ".8"], ([5.5, 0., 0.], math.sqrt(4.69))),
     (["--bias-fraction", ".8", "--bias-target", "apertures"], ([6.7, 0., 0.], .58)),
 ])
-def test_cli_and_chunk_completion(camera, tmp_path, monkeypatch, bias_args, expected_bias):
+@pytest.mark.parametrize("next_event", [False, True])
+def test_cli_and_chunk_completion(camera, tmp_path, monkeypatch, bias_args, expected_bias, next_event):
     calls = []
     xsdir = object()
     expected_source = dict(
@@ -149,6 +194,13 @@ def test_cli_and_chunk_completion(camera, tmp_path, monkeypatch, bias_args, expe
         expected_source["angle"]["sphere_bias"] = dict(
             center=center, radius=math.nextafter(radius, math.inf), fraction=.8)
     score = .25 if expected_bias else 1.
+    analogue = camera["camera_tallies"]()
+    expected_tallies = analogue.copy()
+    weights = [1, 1, 4, 8, 0, 0, 9, 0]
+    if next_event:
+        expected_tallies.extend(dict(analogue[index], history="collided", estimator="next_event")
+                                for index in (2, 3, 6, 7))
+        weights.extend([2, 2, 0, 2])
 
     @contextmanager
     def camera_xsdir(root, metadata):
@@ -167,12 +219,13 @@ def test_cli_and_chunk_completion(camera, tmp_path, monkeypatch, bias_args, expe
         assert config["coupled"] is True
         assert config["source"] == expected_source
         assert config["seed"] == 12
+        assert config["tallies"] == expected_tallies
         count = config["histories"]
         calls.append(config["history_offset"])
         return dict(histories=count, tallies=[
-            dict(histories=count, bin_count=1, sum=[score if index < 2 else 0],
-                 sum_squared=[score**2 if index < 2 else 0])
-            for index in range(8)
+            dict(histories=count, bin_count=1, sum=[score * weight],
+                 sum_squared=[(score * weight)**2], estimator=tally.get("estimator", "crossing"))
+            for weight, tally in zip(weights, expected_tallies)
         ])
 
     monkeypatch.setitem(sys.modules, "camera_ace", SimpleNamespace(camera_xsdir=camera_xsdir))
@@ -180,12 +233,13 @@ def test_cli_and_chunk_completion(camera, tmp_path, monkeypatch, bias_args, expe
     output = tmp_path / "output"
     monkeypatch.setattr(sys, "argv", [str(EXAMPLE), str(tmp_path), str(output),
                                      "--histories", "4", "--seed", "12", "--jobs", "1",
-                                     *bias_args])
+                                     *bias_args, *(["--next-event"] if next_event else [])])
     camera["main"]()
     assert calls == ["open", 0, "close"]
     report = json.loads((output / "report.json").read_text())
     provenance = report["provenance"]
     assert provenance["source"] == dict(expected_source, emission_per_s=1e6)
+    assert provenance["tallies"] == expected_tallies
     assert report["histories_requested"] == report["histories_completed"] == 4
     assert report["rates"][0]["sum"] == score
     assert report["rates"][0]["sum_squared"] == score**2
@@ -198,6 +252,28 @@ def test_cli_and_chunk_completion(camera, tmp_path, monkeypatch, bias_args, expe
     assert float(rows[0]["standard_error_per_s"]) == 250_000 * score
     assert rows[7]["standard_error_per_s"] == ""
 
+    comparison_file = output / "next_event.csv"
+    if next_event:
+        assert provenance["next_event"] is True
+        assert provenance["time_unit"] == "s"
+        assert "within-history covariance" in report["next_event_uncertainty"]
+        comparison = report["next_event"]
+        assert [(row["view"], row["species"], row["analogue_history"], row["next_event_history"])
+                for row in comparison] == [
+            ("upper", "neutron", "collided", "collided"), ("upper", "photon", "all", "collided"),
+            ("lower", "neutron", "collided", "collided"), ("lower", "photon", "all", "collided"),
+        ]
+        assert [row["variance_gain"] for row in comparison] == [4., 16., None, None]
+        with comparison_file.open(newline="") as stream:
+            assert list(csv.DictReader(stream)) == [
+                {key: "" if value is None else str(value) for key, value in row.items()}
+                for row in comparison
+            ]
+    else:
+        assert "next_event" not in report
+        assert "next_event" not in provenance
+        assert not comparison_file.exists()
+
     def incomplete(system, data, config):
         result = transport(system, data, config)
         result["tallies"][0]["histories"] -= 1
@@ -206,8 +282,19 @@ def test_cli_and_chunk_completion(camera, tmp_path, monkeypatch, bias_args, expe
     monkeypatch.setattr(pyalea, "transport_run", incomplete)
     with pytest.raises(RuntimeError, match="histories 6..9"):
         camera["run_chunk"](tmp_path, provenance["material_metadata"], provenance["mcnp_deck"],
-                            12, (6, 4), source=expected_source)
+                            12, (6, 4), source=expected_source, next_event=next_event)
     assert calls[-3:] == ["open", 6, "close"]
+
+    if next_event:
+        def wrong_estimator(system, data, config):
+            result = transport(system, data, config)
+            result["tallies"][-1]["estimator"] = "crossing"
+            return result
+
+        monkeypatch.setattr(pyalea, "transport_run", wrong_estimator)
+        with pytest.raises(RuntimeError, match="unexpected surface tally estimator"):
+            camera["run_chunk"](tmp_path, provenance["material_metadata"], provenance["mcnp_deck"],
+                                12, (6, 4), source=expected_source, next_event=True)
 
 
 @pytest.mark.parametrize(("args", "message", "code"), [

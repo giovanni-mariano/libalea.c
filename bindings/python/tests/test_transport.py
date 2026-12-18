@@ -70,6 +70,10 @@ PLANE_CURRENT = {
     "score": "surface_current", "domain": "surface", "shape": "plane",
     "center": [1, 0, 0], "normal": [-2, 0, 0],
 }
+NEXT_EVENT_DISK = {
+    **PLANE_CURRENT, "shape": "disk", "radius": 0.5,
+    "estimator": "next_event", "history": "collided",
+}
 SPHERE_BIAS = {"center": [5.5, 0, 0], "radius": 2.17, "fraction": 0.8}
 
 
@@ -203,6 +207,53 @@ def test_surface_current_disk_solid_angle_and_uncertainty(surface_transport):
     assert tally["mean"][0] == pytest.approx(2 * probability, abs=5 * error)
 
 
+@pytest.mark.parametrize("particle", ["neutron", "photon"])
+def test_next_event_disk_excludes_uncollided_flights(surface_transport, particle):
+    source = {
+        "particle": particle, "energy": 2.0,
+        "space": {"type": "point", "position": [0, 0, 0]},
+        "angle": {"type": "monodirectional", "direction": [1, 0, 0]},
+    }
+    disk = {**PLANE_CURRENT, "shape": "disk", "radius": 0.5, "particle": particle}
+    result = surface_transport([
+        disk,
+        {**disk, "estimator": "crossing"},
+        {**NEXT_EVENT_DISK, "particle": particle},
+    ], source=source)
+    assert result["collisions"] == result["photon_collisions"] == 0
+    default, crossing, next_event = result["tallies"]
+    assert default["estimator"] == crossing["estimator"] == "crossing"
+    assert next_event["estimator"] == "next_event"
+    assert next_event["particle"] == particle
+    assert next_event["shape"] == "disk"
+    assert next_event["history"] == "collided"
+    np.testing.assert_array_equal(default["mean"], [1.0])
+    np.testing.assert_array_equal(crossing["mean"], default["mean"])
+    for key in ("sum", "sum_squared", "mean", "standard_error"):
+        np.testing.assert_array_equal(next_event[key], [0.0])
+
+
+@pytest.mark.parametrize("tally", [
+    {**PLANE_CURRENT, "estimator": "next_event", "history": "collided"},
+    {**NEXT_EVENT_DISK, "history": "uncollided"},
+    {**NEXT_EVENT_DISK, "history": "all"},
+    {**PLANE_CURRENT, "shape": "disk", "radius": 0.5, "estimator": "next_event"},
+])
+def test_next_event_requires_collided_disk(surface_transport, tally):
+    with pytest.raises(ValueError, match="requires disk shape and collided history"):
+        surface_transport([tally])
+
+
+@pytest.mark.parametrize("estimator,exception,message", [
+    ("analogue", ValueError, "unknown estimator"),
+    ("next_event\0extra", ValueError, "unknown estimator"),
+    (None, TypeError, "estimator must be a string"),
+])
+def test_surface_current_invalid_estimator(surface_transport, estimator, exception, message):
+    with pytest.raises(exception, match=message):
+        surface_transport([{**NEXT_EVENT_DISK, "estimator": estimator}])
+
+
 def test_sphere_bias_disk_tally_reduces_variance(surface_transport):
     analogue = {
         "particle": "photon", "energy": 2.0, "weight": 2.0,
@@ -333,9 +384,12 @@ def test_surface_current_boundary_validation(surface_transport, extra, message):
         ])
 
 
-def test_non_surface_tally_rejects_surface_options(surface_transport):
-    with pytest.raises(ValueError, match="mu_min is incompatible"):
-        surface_transport([{"score": "track_length", "mu_min": 0.5}])
+@pytest.mark.parametrize("key,value", [
+    ("mu_min", 0.5), ("estimator", "next_event"), ("estimator", "crossing"),
+])
+def test_non_surface_tally_rejects_surface_options(surface_transport, key, value):
+    with pytest.raises(ValueError, match=f"{key} is incompatible"):
+        surface_transport([{"score": "track_length", key: value}])
 
 
 def test_transport_recovery_is_opt_in(tmp_path):

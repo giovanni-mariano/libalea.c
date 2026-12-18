@@ -831,6 +831,22 @@ one means the biased run had a smaller product of estimated variance
 and elapsed seconds. See the [camera study](../../plan/d041c/README.md)
 for the measured trade-offs and limits of short runs.
 
+To compare ordinary crossings with
+[next-event estimation](../../docs/TRANSPORT_TALLIES.md#next-event-estimation-for-collided-disk-current)
+on identical histories, run
+
+```sh
+python3 examples/python/camera_continuous.py /data/ace build/camera-next \
+    --histories 20000000 --seed 9411 --jobs 4 --next-event
+```
+
+The original eight channels remain in `rates.csv`. The additional
+`next_event.csv` compares collided neutron and photon scores by view,
+including history moments, standard errors and the ratio of the two
+estimated variances. Both estimators use the same physical histories.
+Use either estimate for the collided contribution. Adding the two
+would double count it. See the [two-view comparison](../../plan/d041d/README.md).
+
 Standalone primitives can be evaluated without creating a `System`:
 
 ```python

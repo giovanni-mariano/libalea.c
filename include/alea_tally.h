@@ -101,6 +101,13 @@ alea_error_t alea_tally_plan_add(alea_tally_plan_t* plan,
 alea_error_t alea_tally_plan_add_surface(alea_tally_plan_t* plan,
     const alea_tally_spec_t* spec, const alea_tally_surface_t* surface,
     size_t* index);
+/** Register a SURFACE/SURFACE_CURRENT disk tally with ALEA_TALLY_COLLIDED
+ * history. Scores use conditional azimuth next-event estimation on collided flights
+ * and analogue crossings after a boundary action. Filters, response and bin
+ * ordering follow alea_tally_plan_add_surface. The plan copies all arrays. */
+alea_error_t alea_tally_plan_add_next_event_disk(alea_tally_plan_t* plan,
+    const alea_tally_spec_t* spec, const alea_tally_surface_t* surface,
+    size_t* index);
 size_t alea_tally_plan_count(const alea_tally_plan_t* plan);
 
 typedef struct {
@@ -136,6 +143,9 @@ alea_error_t alea_tally_results_view(const alea_tally_results_t* results,
  * The returned arrays are borrowed from results. */
 alea_error_t alea_tally_results_surface(const alea_tally_results_t* results,
     size_t index, alea_tally_surface_t* surface);
+/** Return 1 for a next-event disk tally and 0 otherwise. */
+int alea_tally_results_is_next_event(const alea_tally_results_t* results,
+    size_t index);
 void alea_tally_results_free(alea_tally_results_t* results);
 
 #ifdef __cplusplus

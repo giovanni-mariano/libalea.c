@@ -3037,3 +3037,35 @@ configuration gave consistent runtime gains for secondaries. Keep
 analogue sampling as the default. Investigate detector-directed scoring
 at collisions next, with particular attention to the angular emission
 laws and attenuation on the path to the aperture.
+
+## D041d Estimate collided disk current by conditioning on azimuth
+
+2026-12-18 · Phase 6 · Follows D041c
+
+Keep crossing scores as the default. Offer an additional next-event
+estimator for collided disk currents in C and Python. Preserve the
+sampled outgoing energy and polar angle of every scattered particle
+and emitted child. The collision kernels sample azimuth uniformly
+about the incoming axis. Condition that draw on the arc that can
+intersect the sphere enclosing the disk, then check the actual disk.
+This works for anisotropic neutron scattering and correlated photon
+production without evaluating an inverse reaction law. A kernel with
+azimuth-dependent physics would need a different conditional law.
+
+Use the outgoing statistical weight, the arc fraction of a full turn,
+the straight-path transmission and the detector response. Evaluate
+attenuation with a separate navigator and an independent RNG domain.
+Retain neutron probability-table quantiles across adjacent cells of
+the same material. Preserve the actual transport trajectory. Suppress
+ordinary crossing scores for this estimator until a boundary action,
+then score actual crossings until the next collision. Accumulate all
+contributions within each source history before squaring.
+
+The [two-view benchmark](d041d/README.md) replayed the eight D041c
+ordinary rates exactly. At 20 million histories the next-event
+relative standard errors were 4.35–4.50% for collided neutrons and
+4.85–5.40% for photons. The independent D041b rates agree within
+one combined standard error in every view. Use next-event scores
+for the next spectral comparison while retaining crossing controls.
+Record both sampling uncertainty and discretization sensitivity
+before interpreting spectral differences.

@@ -112,6 +112,53 @@ For a combined uncertainty across bins, register another tally covering
 the desired range so repeated hits in one history remain correlated.
 Python returns NaN for a surface standard error with only one history.
 
+### Next-event estimation for collided disk current
+
+Use the following pair to compare an ordinary crossing tally with a
+detector-directed estimate on the same histories.
+
+```python
+crossing = dict(disk, history="collided")
+directed = dict(crossing, estimator="next_event")
+result = pyalea.transport_run(system, xsdir, dict(config, tallies=[crossing, directed]))
+```
+
+In C, set `disk.history = ALEA_TALLY_COLLIDED` and register the disk
+with `alea_tally_plan_add_next_event_disk(plan, &filters, &disk, &index)`.
+Use `alea_tally_results_is_next_event` to identify the estimator.
+The default surface estimator is `"crossing"`. The next-event option
+requires a disk and a collided history. It scores scattered particles
+and descendants of either species. Use a separate uncollided crossing
+tally for the direct signal.
+
+At each collision, the estimator keeps each outgoing particle's sampled
+energy, polar angle and weight. With the polar angle fixed, the possible
+directions form a cone about the incoming direction. The sampler draws
+an azimuth uniformly from the part of this cone that can reach the
+sphere enclosing the disk. It tests the actual disk and its incidence
+limits, then traces a separate straight path to the hit. A successful
+connection contributes
+
+```text
+weight × (sampled azimuth interval / 2π) × exp(−Σᵢ Σₜ,ᵢ ℓᵢ) × response
+```
+
+Here ℓᵢ is the path in cm through material i and Σₜ,ᵢ is its macroscopic
+total cross section in cm⁻¹ at the outgoing energy. The interval already
+accounts for angular acceptance. No extra projected area factor is
+needed. This construction uses the uniform azimuth of the current
+collision kernels. It preserves energy–polar angle correlations and can
+still give zero when the sampled cone misses the detector.
+
+Ordinary transport continues along the original sampled direction.
+The directed tally skips ordinary crossings on the straight flight
+already estimated. A vacuum escape terminates a connection. After a
+reflection or periodic transfer, the tally uses actual crossings until
+the next collision. Each estimator forms its own moments from complete
+source histories. They estimate the same current and are correlated,
+so adding their means would count the signal twice. A standard error
+for their difference requires paired history or batch statistics.
+
 ## Tracking across a narrow gap or overlap
 
 Fixed-source and adjoint transport use sampled STRICT validation by default.

@@ -751,7 +751,9 @@ $(BUILD)\alea_xml\region.obj: $(SRC)\alea_xml\region.c dirs
 $(BUILD)\serpent\serpent_export.obj: $(SRC)\serpent\serpent_export.c dirs
 	$(CC) $(CFLAGS) $(INCLUDES) /c /Fo$(BUILD)\serpent\ $(SRC)\serpent\serpent_export.c
 
-$(BUILD)\transport\fixed_source.obj: $(SRC)\transport\fixed_source.c $(SRC)\transport\tally_internal.h include\alea_tally.h dirs
+$(BUILD)\transport\fixed_source.obj: $(SRC)\transport\fixed_source.c $(SRC)\transport\tally_internal.h \
+    $(SRC)\transport\next_event_angle.h $(SRC)\transport\next_event_path.h \
+    $(SRC)\transport\surface_crossing.h $(SRC)\rng\alea_rng.h include\alea_tally.h dirs
 	$(CC) $(CFLAGS) $(INCLUDES) /c /Fo$(BUILD)\transport\ $(SRC)\transport\fixed_source.c
 
 $(BUILD)\transport\paired_sweep.obj: $(SRC)\transport\paired_sweep.c dirs

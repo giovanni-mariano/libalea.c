@@ -4,7 +4,9 @@
 """Run the D038 camera in coupled continuous-energy transport.
 
 Run python examples/python/camera_continuous.py DATA_ROOT OUTPUT to write
-rates.csv and report.json. Lengths are in cm and energies are in MeV.
+rates.csv and report.json. Add --next-event to compare analogue and
+next-event scores on the same histories in next_event.csv.
+Lengths are in cm, times in seconds and energies in MeV.
 The D038 energy windows apply at the disks. Transport follows particles
 outside those windows.
 """
@@ -36,6 +38,8 @@ BIAS_TARGETS = {
 VIEWS = (("upper", .45), ("lower", -.45))
 COMPONENTS = (("neutron", "all"), ("neutron", "uncollided"),
               ("neutron", "collided"), ("photon", "all"))
+# Every transported photon descends from a neutron source history.
+NEXT_EVENT_CONTROLS = {"neutron": "collided", "photon": "all"}
 ENERGY_BOUNDS = {"neutron": (0.1, 14.2), "photon": (0.1, 20.)}
 
 
@@ -71,19 +75,30 @@ def camera_deck(metadata):
     ])
 
 
-def camera_tallies():
+def camera_channels(next_event):
+    channels = [(view, height, species, history)
+                for view, height in VIEWS for species, history in COMPONENTS]
+    if next_event:
+        channels.extend((view, height, species, "collided")
+                        for view, height in VIEWS for species in NEXT_EVENT_CONTROLS)
+    return channels
+
+
+def camera_tallies(next_event=False):
     # Every source point and material point is within the D038 11 cm
     # aperture trace limit, so no additional flight-length filter is needed.
     # One energy bin keeps the broadband sum of squares, including
     # correlations among all accepted hits from the same history.
-    return [
+    tallies = [
         dict(score="surface_current", domain="surface", shape="disk",
              center=[6.7, 0, height], normal=[-1, 0, 0], radius=.13, mu_min=.965,
              particle=species, history=history, energy_edges=list(ENERGY_BOUNDS[species]),
              response=[1.])
-        for _, height in VIEWS
-        for species, history in COMPONENTS
+        for _, height, species, history in camera_channels(next_event)
     ]
+    for tally in tallies[len(VIEWS) * len(COMPONENTS):]:
+        tally["estimator"] = "next_event"
+    return tallies
 
 
 def camera_source(bias_fraction, bias_target):
@@ -113,12 +128,12 @@ def history_chunks(histories, jobs):
             for job in range(jobs)]
 
 
-def run_chunk(data_root, metadata, deck, seed, chunk, *, source=SOURCE):
+def run_chunk(data_root, metadata, deck, seed, chunk, *, source=SOURCE, next_event=False):
     from camera_ace import camera_xsdir
 
     offset, count = chunk
     config = dict(histories=count, seed=seed, history_offset=offset, coupled=True,
-                  source=source, tallies=camera_tallies())
+                  source=source, tallies=camera_tallies(next_event))
     system = pyalea.load_mcnp_string(deck)
     with camera_xsdir(data_root, metadata) as xsdir:
         result = pyalea.transport_run(system, xsdir, config)
@@ -127,45 +142,75 @@ def run_chunk(data_root, metadata, deck, seed, chunk, *, source=SOURCE):
         raise RuntimeError(f"incomplete transport for histories {offset}..{offset + count - 1}")
     if len(tallies) != len(config["tallies"]) or any(tally["bin_count"] != 1 for tally in tallies):
         raise RuntimeError(f"unexpected surface tally layout at history offset {offset}")
+    if next_event and any(tally.get("estimator") != spec.get("estimator", "crossing")
+                          for tally, spec in zip(tallies, config["tallies"])):
+        raise RuntimeError(f"unexpected surface tally estimator at history offset {offset}")
     return dict(history_offset=offset, histories=result["histories"],
                 sums=[float(tally["sum"][0]) for tally in tallies],
                 sums_squared=[float(tally["sum_squared"][0]) for tally in tallies])
 
 
-def pool_rates(chunks, histories):
+def pool_rates(chunks, histories, next_event=False):
     """Pool raw history moments and scale the sample mean and its SE to rates."""
+    channels = camera_channels(next_event)
     completed = 0
     for chunk in chunks:
         if chunk["history_offset"] != completed:
             raise RuntimeError(f"missing or overlapping chunk at history offset {completed}")
+        if any(len(chunk[key]) != len(channels) for key in ("sums", "sums_squared")):
+            raise RuntimeError(f"unexpected surface tally layout at history offset {completed}")
         completed += chunk["histories"]
     if completed != histories:
         raise RuntimeError(f"completed {completed} of {histories} requested histories")
 
     rates = []
-    for view, _ in VIEWS:
-        for species, history in COMPONENTS:
-            index = len(rates)
-            total = math.fsum(chunk["sums"][index] for chunk in chunks)
-            squared = math.fsum(chunk["sums_squared"][index] for chunk in chunks)
-            if not (math.isfinite(total) and math.isfinite(squared) and total >= 0 and squared >= 0):
-                raise RuntimeError(f"invalid moments for {view} {species} {history}")
-            mean = total / histories
-            error = None
-            if total > 0 and histories > 1:
-                # The exact numerator is nonnegative, with roundoff possible
-                # when all histories have the same score.
-                residual = max(0., squared - total * mean)
-                error = EMISSION * math.sqrt(residual / (histories * (histories - 1)))
-            rates.append(dict(view=view, species=species, history=history,
-                              energy_min_mev=ENERGY_BOUNDS[species][0],
-                              energy_max_mev=ENERGY_BOUNDS[species][1],
-                              sum=total, sum_squared=squared, counts_per_s=EMISSION * mean,
-                              standard_error_per_s=error))
+    for index, (view, _, species, history) in enumerate(channels):
+        total = math.fsum(chunk["sums"][index] for chunk in chunks)
+        squared = math.fsum(chunk["sums_squared"][index] for chunk in chunks)
+        if not (math.isfinite(total) and math.isfinite(squared) and total >= 0 and squared >= 0):
+            raise RuntimeError(f"invalid moments for {view} {species} {history}")
+        mean = total / histories
+        error = None
+        if total > 0 and histories > 1:
+            # The exact numerator is nonnegative, with roundoff possible
+            # when all histories have the same score.
+            residual = max(0., squared - total * mean)
+            error = EMISSION * math.sqrt(residual / (histories * (histories - 1)))
+        rates.append(dict(view=view, species=species, history=history,
+                          energy_min_mev=ENERGY_BOUNDS[species][0],
+                          energy_max_mev=ENERGY_BOUNDS[species][1],
+                          sum=total, sum_squared=squared, counts_per_s=EMISSION * mean,
+                          standard_error_per_s=error))
     return rates
 
 
-def solve(data_root, *, histories, seed, jobs, bias_fraction=0., bias_target="assembly"):
+def compare_next_event(analogue_rates, next_event_rates, histories):
+    controls = {(row["view"], row["species"], row["history"]): row for row in analogue_rates}
+    comparison = []
+    for row in next_event_rates:
+        view, species = row["view"], row["species"]
+        control = controls[view, species, NEXT_EVENT_CONTROLS[species]]
+        analogue_error = control["standard_error_per_s"]
+        next_event_error = row["standard_error_per_s"]
+        gain = None
+        if analogue_error is not None and next_event_error:
+            # The two estimators have the same normalization and history count.
+            gain = (analogue_error / next_event_error)**2
+        comparison.append(dict(
+            view=view, species=species, histories=histories,
+            energy_min_mev=row["energy_min_mev"], energy_max_mev=row["energy_max_mev"],
+            analogue_history=control["history"], next_event_history=row["history"],
+            analogue_sum=control["sum"], analogue_sum_squared=control["sum_squared"],
+            analogue_counts_per_s=control["counts_per_s"],
+            analogue_standard_error_per_s=analogue_error,
+            next_event_sum=row["sum"], next_event_sum_squared=row["sum_squared"],
+            next_event_counts_per_s=row["counts_per_s"],
+            next_event_standard_error_per_s=next_event_error, variance_gain=gain))
+    return comparison
+
+
+def solve(data_root, *, histories, seed, jobs, bias_fraction=0., bias_target="assembly",
+          next_event=False):
     start = perf_counter()
     chunks = history_chunks(histories, jobs)
     if not 0 <= seed <= SEED_LIMIT:
@@ -175,31 +220,50 @@ def solve(data_root, *, histories, seed, jobs, bias_fraction=0., bias_target="as
     metadata = json.loads(material_bytes)["metadata"]
     deck = camera_deck(metadata)
     if len(chunks) == 1:
-        results = [run_chunk(data_root, metadata, deck, seed, chunks[0], source=source)]
+        results = [run_chunk(data_root, metadata, deck, seed, chunks[0],
+                             source=source, next_event=next_event)]
     else:
         with ProcessPoolExecutor(max_workers=len(chunks),
                                  mp_context=multiprocessing.get_context("spawn")) as pool:
             futures = [pool.submit(run_chunk, data_root, metadata, deck, seed, chunk,
-                                   source=source)
+                                   source=source, next_event=next_event)
                        for chunk in chunks]
             results = [future.result() for future in futures]
 
-    rates = pool_rates(results, histories)
-    return dict(
+    rates = pool_rates(results, histories, next_event)
+    analogue_count = len(VIEWS) * len(COMPONENTS)
+    report = dict(
         provenance=dict(model="D038 continuous-energy tokamak camera",
                         libalea=pyalea.version(), length_unit="cm", energy_unit="MeV",
                         data_root=str(data_root.resolve()), material_file=MATERIAL_FILE.name,
                         material_sha256=hashlib.sha256(material_bytes).hexdigest(),
                         material_metadata=metadata, mcnp_deck=deck,
                         source=dict(source, emission_per_s=EMISSION), coupled=True,
-                        tallies=camera_tallies(), seed=seed, jobs=len(chunks)),
+                        tallies=camera_tallies(next_event), seed=seed, jobs=len(chunks)),
         histories_requested=histories,
         histories_completed=sum(result["histories"] for result in results),
         chunks=[dict(history_offset=offset, histories=count) for offset, count in chunks],
-        rates=rates,
+        rates=rates[:analogue_count],
         uncertainty="One source-history standard error. Null for zero score or one history.",
         elapsed_seconds=perf_counter() - start,
     )
+    if next_event:
+        report["provenance"].update(next_event=True, time_unit="s")
+        report["next_event"] = compare_next_event(report["rates"], rates[analogue_count:], histories)
+        report["next_event_uncertainty"] = (
+            "Both estimators use the same source histories. Variance gain is the ratio "
+            "of analogue to next-event marginal variances. Gain is null when either standard "
+            "error is unavailable or the next-event variance is zero. Assessing the "
+            "significance of a rate difference requires the within-history covariance."
+        )
+    return report
+
+
+def write_rates(path, rows):
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def main():
@@ -213,16 +277,18 @@ def main():
                         help="fraction sampled toward the target sphere, in [0, 1)")
     parser.add_argument("--bias-target", choices=BIAS_TARGETS, default="assembly",
                         help="target the camera assembly or just the detector apertures")
+    parser.add_argument("--next-event", action="store_true",
+                        help="compare collided next-event disk scores with analogue scores")
     args = parser.parse_args()
     try:
         report = solve(args.data_root, histories=args.histories, seed=args.seed, jobs=args.jobs,
-                       bias_fraction=args.bias_fraction, bias_target=args.bias_target)
+                       bias_fraction=args.bias_fraction, bias_target=args.bias_target,
+                       next_event=args.next_event)
         report_text = json.dumps(report, indent=2, allow_nan=False)
         args.output.mkdir(parents=True, exist_ok=True)
-        with (args.output / "rates.csv").open("w", newline="", encoding="utf-8") as stream:
-            writer = csv.DictWriter(stream, fieldnames=list(report["rates"][0]))
-            writer.writeheader()
-            writer.writerows(report["rates"])
+        write_rates(args.output / "rates.csv", report["rates"])
+        if args.next_event:
+            write_rates(args.output / "next_event.csv", report["next_event"])
         (args.output / "report.json").write_text(report_text + "\n", encoding="utf-8")
     except (OSError, ValueError, RuntimeError, OverflowError, ImportError) as exc:
         parser.exit(1, f"{parser.prog}: {exc}\n")

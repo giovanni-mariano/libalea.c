@@ -374,7 +374,12 @@ Use common group data to isolate transport error. Then proceed in this order.
     apertures improved direct neutron efficiency. Neither tested setup
     gave consistent gains per second for secondary signals.
 
-Next, assess a detector-directed estimator at collisions for the rare
-secondary scores and verify it against analogue transport. Compare energy-resolved
+34. D041d adds [next-event estimates](d041d/README.md) for collided
+    neutron and photon currents at disks. Conditional azimuth sampling
+    preserves the joint energy and polar-angle law. On the two-view
+    benchmark this reduced variance by about 10× for collided neutrons
+    and 21–30× for photons at fixed history count.
+
+Next, compare energy-resolved
 responses and isolate spatial, angular and energy discretization errors
 before moving to full-machine geometry and E-lite.

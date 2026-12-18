@@ -948,6 +948,9 @@ $(BIN_DIR)/tests/unit/test_random_ray_basis$(EXEEXT): $(TRANSPORT_DIR)/random_ra
 
 $(BIN_DIR)/tests/unit/test_surface_crossing$(EXEEXT): $(TRANSPORT_DIR)/surface_crossing.h
 
+$(BIN_DIR)/tests/unit/test_next_event_angle$(EXEEXT): $(TRANSPORT_DIR)/next_event_angle.h $(TRANSPORT_DIR)/surface_crossing.h
+$(BIN_DIR)/tests/unit/test_next_event_path$(EXEEXT): $(TRANSPORT_DIR)/next_event_path.h
+
 $(BIN_DIR)/tests/unit/test_characteristic$(EXEEXT) \
 $(BIN_DIR)/tests/integration/test_characteristic_tracks$(EXEEXT): $(TRANSPORT_DIR)/characteristic.h
 

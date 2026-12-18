@@ -13,6 +13,7 @@
 typedef struct {
     alea_tally_spec_t spec;
     alea_tally_surface_t surface;
+    int next_event;
     size_t bin_count;
     size_t spatial_bin_count;
     size_t cell_count;
@@ -30,12 +31,14 @@ struct alea_tally_plan {
     int has_collision_scores;
     int has_deposition_scores;
     int has_surface_scores;
+    int has_next_event;
     int needs_target;
 };
 
 typedef struct {
     alea_tally_view_t view;
     alea_tally_surface_t surface;
+    int next_event;
     double* sum;
     double* sum_squared;
     double* values;
@@ -141,6 +144,10 @@ int alea_tally_plan_has_surface_scores(const alea_tally_plan_t* plan) {
     return plan && plan->has_surface_scores;
 }
 
+int alea_tally_plan_has_next_event(const alea_tally_plan_t* plan) {
+    return plan && plan->has_next_event;
+}
+
 int alea_tally_plan_needs_target(const alea_tally_plan_t* plan) {
     return plan && plan->needs_target;
 }
@@ -185,10 +192,13 @@ static alea_error_t define_surface(tally_definition_t* definition,
 
 static alea_error_t tally_plan_add(alea_tally_plan_t* plan,
     const alea_tally_spec_t* spec, const alea_tally_surface_t* surface,
-    size_t* index) {
+    size_t* index, int next_event) {
     if (!plan || !spec) return ALEA_ERR_NULL_ARG;
     if (!alea_tally_plan_matches_geometry(plan, plan->system))
         return ALEA_ERR_INVALID_STATE;
+    if (next_event && (surface->shape != ALEA_TALLY_DISK ||
+                       surface->history != ALEA_TALLY_COLLIDED))
+        return ALEA_ERR_INVALID_ARG;
     if (surface ? spec->score != ALEA_TALLY_SURFACE_CURRENT ||
                   spec->domain != ALEA_TALLY_SURFACE :
                   spec->score < ALEA_TALLY_TRACK_LENGTH ||
@@ -226,7 +236,7 @@ static alea_error_t tally_plan_add(alea_tally_plan_t* plan,
             return ALEA_ERR_INVALID_ARG;
     }
 
-    tally_definition_t candidate = {.spec = *spec};
+    tally_definition_t candidate = {.spec = *spec, .next_event = next_event};
     candidate.spec.energy_edges = NULL;
     const size_t cell_count = plan->system->cells.count;
     candidate.cell_count = cell_count;
@@ -318,9 +328,10 @@ static alea_error_t tally_plan_add(alea_tally_plan_t* plan,
         spec->score == ALEA_TALLY_HEATING) plan->has_track_scores = 1;
     else if (spec->score == ALEA_TALLY_LOCAL_DEPOSITION)
         plan->has_deposition_scores = 1;
-    else if (surface)
+    else if (surface) {
         plan->has_surface_scores = 1;
-    else plan->has_collision_scores = 1;
+        plan->has_next_event |= next_event;
+    } else plan->has_collision_scores = 1;
     if (spec->nuclide_zaid && spec->score != ALEA_TALLY_REACTION_RATE &&
         spec->score != ALEA_TALLY_HEATING)
         plan->needs_target = 1;
@@ -329,14 +340,21 @@ static alea_error_t tally_plan_add(alea_tally_plan_t* plan,
 
 alea_error_t alea_tally_plan_add(alea_tally_plan_t* plan,
     const alea_tally_spec_t* spec, size_t* index) {
-    return tally_plan_add(plan, spec, NULL, index);
+    return tally_plan_add(plan, spec, NULL, index, 0);
 }
 
 alea_error_t alea_tally_plan_add_surface(alea_tally_plan_t* plan,
     const alea_tally_spec_t* spec, const alea_tally_surface_t* surface,
     size_t* index) {
     if (!surface) return ALEA_ERR_NULL_ARG;
-    return tally_plan_add(plan, spec, surface, index);
+    return tally_plan_add(plan, spec, surface, index, 0);
+}
+
+alea_error_t alea_tally_plan_add_next_event_disk(alea_tally_plan_t* plan,
+    const alea_tally_spec_t* spec, const alea_tally_surface_t* surface,
+    size_t* index) {
+    if (!surface) return ALEA_ERR_NULL_ARG;
+    return tally_plan_add(plan, spec, surface, index, 1);
 }
 
 void alea_tally_results_free(alea_tally_results_t* results) {
@@ -370,6 +388,7 @@ alea_tally_results_t* alea_tally_results_create(
         tally_accumulator_t* tally = &results->tallies[i];
         size_t bins = definition->bin_count;
         size_t allocation = bins ? bins : 1;
+        tally->next_event = definition->next_event;
         tally->view.score = definition->spec.score;
         tally->view.domain = definition->spec.domain;
         tally->view.bin_count = bins;
@@ -444,12 +463,23 @@ alea_error_t alea_tally_results_surface(const alea_tally_results_t* results,
     return ALEA_OK;
 }
 
-static int filter_accepts(const alea_tally_spec_t* spec,
-    const alea_nav_location_t* location, double energy, double time,
-    uint32_t particle_mask, int reaction_mt, int nuclide_zaid) {
+int alea_tally_results_is_next_event(const alea_tally_results_t* results,
+    size_t index) {
+    return results && index < results->count && results->tallies[index].next_event;
+}
+
+static int particle_energy_accepts(const alea_tally_spec_t* spec,
+    uint32_t particle_mask, double energy) {
     if (spec->particle_mask && !(spec->particle_mask & particle_mask)) return 0;
     if ((spec->energy_min != 0.0 || spec->energy_max != 0.0) &&
         (energy < spec->energy_min || energy >= spec->energy_max)) return 0;
+    return 1;
+}
+
+static int filter_accepts(const alea_tally_spec_t* spec,
+    const alea_nav_location_t* location, double energy, double time,
+    uint32_t particle_mask, int reaction_mt, int nuclide_zaid) {
+    if (!particle_energy_accepts(spec, particle_mask, energy)) return 0;
     if ((spec->time_min != 0.0 || spec->time_max != 0.0) &&
         (time < spec->time_min || time >= spec->time_max)) return 0;
     if (spec->material_id > 0 && location->material_id != spec->material_id)
@@ -497,6 +527,17 @@ static size_t energy_bin(const tally_definition_t* definition,
                          double energy) {
     return axis_bin(definition->spec.energy_edges,
                     definition->spec.energy_group_count, energy, 0);
+}
+
+const alea_tally_surface_t* alea_tally_next_event_disk(
+    const alea_tally_plan_t* plan, size_t index, uint32_t particle_mask,
+    double energy) {
+    if (!plan || index >= plan->count || !isfinite(energy)) return NULL;
+    const tally_definition_t* definition = &plan->definitions[index];
+    if (!definition->next_event ||
+        !particle_energy_accepts(&definition->spec, particle_mask, energy) ||
+        energy_bin(definition, energy) == SIZE_MAX) return NULL;
+    return &definition->surface;
 }
 
 static alea_error_t score_mesh(tally_accumulator_t* tally,
@@ -690,11 +731,55 @@ alea_error_t alea_tally_record_deposition(alea_tally_results_t* results,
     return ALEA_OK;
 }
 
+static alea_error_t score_surface_hit(tally_accumulator_t* tally,
+    const tally_definition_t* definition, const alea_nav_location_t* location,
+    size_t group, double weight, double energy, double hit_time, double mu,
+    uint32_t particle_mask) {
+    const alea_tally_surface_t* surface = &definition->surface;
+    if (!isfinite(mu)) return ALEA_ERR_INVALID_STATE;
+    /* The dot product of unit vectors can round above 1. */
+    mu = fmin(mu, 1.0);
+    if (mu < surface->mu_min) return ALEA_OK;
+    size_t mu_bin = axis_bin(surface->mu_edges, surface->mu_bin_count, mu, 1);
+    if (mu_bin == SIZE_MAX) return ALEA_OK;
+    if (!isfinite(hit_time)) return ALEA_ERR_OVERFLOW;
+    if (!filter_accepts(&definition->spec, location, energy, hit_time,
+                        particle_mask, 0, 0)) return ALEA_OK;
+    double response = surface->response ? surface->response[group] : 1.0;
+    size_t bin = group * definition->spatial_bin_count + mu_bin;
+    return add_score(tally, bin, weight * response);
+}
+
+alea_error_t alea_tally_record_next_event(alea_tally_results_t* results,
+    const alea_tally_plan_t* plan, size_t index,
+    const alea_nav_location_t* location, double weight, double energy,
+    double hit_time, double mu, uint32_t particle_mask) {
+    if (!results || !plan || !location) return ALEA_ERR_NULL_ARG;
+    if (index >= plan->count || index >= results->count ||
+        !plan->definitions[index].next_event || !isfinite(weight) ||
+        !isfinite(energy) || !isfinite(hit_time) || !isfinite(mu))
+        return ALEA_ERR_INVALID_ARG;
+    const tally_definition_t* definition = &plan->definitions[index];
+    size_t group = energy_bin(definition, energy);
+    if (group == SIZE_MAX) return ALEA_OK;
+    return score_surface_hit(&results->tallies[index], definition, location,
+                             group, weight, energy, hit_time, mu, particle_mask);
+}
+
 alea_error_t alea_tally_record_surfaces(alea_tally_results_t* results,
     const alea_tally_plan_t* plan, const alea_nav_location_t* location,
     const double start[3], const double direction[3],
     const alea_nav_event_t* event, double weight, double energy, double time,
     double speed, uint32_t particle_mask, int collided) {
+    return alea_tally_record_surfaces_ex(results, plan, location, start,
+        direction, event, weight, energy, time, speed, particle_mask, collided, 0);
+}
+
+alea_error_t alea_tally_record_surfaces_ex(alea_tally_results_t* results,
+    const alea_tally_plan_t* plan, const alea_nav_location_t* location,
+    const double start[3], const double direction[3],
+    const alea_nav_event_t* event, double weight, double energy, double time,
+    double speed, uint32_t particle_mask, int collided, int after_action) {
     if (!results || !plan || !location || !start || !direction || !event)
         return ALEA_ERR_NULL_ARG;
     if (!isfinite(event->distance) || event->distance < 0.0 ||
@@ -703,7 +788,8 @@ alea_error_t alea_tally_record_surfaces(alea_tally_results_t* results,
     if (event->distance == 0.0) return ALEA_OK;
     for (size_t i = 0; i < plan->count; ++i) {
         const tally_definition_t* definition = &plan->definitions[i];
-        if (definition->spec.domain != ALEA_TALLY_SURFACE) continue;
+        if (definition->spec.domain != ALEA_TALLY_SURFACE ||
+            (definition->next_event && !after_action)) continue;
         const alea_tally_surface_t* surface = &definition->surface;
         if ((surface->history == ALEA_TALLY_UNCOLLIDED && collided) ||
             (surface->history == ALEA_TALLY_COLLIDED && !collided)) continue;
@@ -715,20 +801,9 @@ alea_error_t alea_tally_record_surfaces(alea_tally_results_t* results,
                                             &distance, &mu);
         if (err != ALEA_OK) return err;
         if (distance == 0.0) continue;
-        if (!isfinite(mu)) return ALEA_ERR_INVALID_STATE;
-        /* The dot product of unit vectors can round above 1. */
-        mu = fmin(mu, 1.0);
-        if (mu < surface->mu_min) continue;
-        size_t mu_bin = axis_bin(surface->mu_edges, surface->mu_bin_count, mu, 1);
-        if (mu_bin == SIZE_MAX) continue;
-
         double hit_time = time + distance / speed;
-        if (!isfinite(hit_time)) return ALEA_ERR_OVERFLOW;
-        if (!filter_accepts(&definition->spec, location, energy, hit_time,
-                            particle_mask, 0, 0)) continue;
-        double response = surface->response ? surface->response[group] : 1.0;
-        size_t bin = group * definition->spatial_bin_count + mu_bin;
-        err = add_score(&results->tallies[i], bin, weight * response);
+        err = score_surface_hit(&results->tallies[i], definition, location,
+                                group, weight, energy, hit_time, mu, particle_mask);
         if (err != ALEA_OK) return err;
     }
     return ALEA_OK;

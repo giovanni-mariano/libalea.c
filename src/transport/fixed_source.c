@@ -4,6 +4,9 @@
 
 #include "alea_transport.h"
 #include "tally_internal.h"
+#include "next_event_angle.h"
+#include "next_event_path.h"
+#include "surface_crossing.h"
 #include "raycast/raycast.h"
 #include "alea.h"
 #include "../rng/alea_rng.h"
@@ -64,6 +67,89 @@ static double neutron_speed(double energy) {
     const double mass = NEUTRON_REST_MEV;
     return LIGHT_SPEED_CM_S * sqrt(energy * (energy + 2.0 * mass)) /
            (energy + mass);
+}
+
+static void configure_navigator(alea_ray_navigator_t* navigator,
+    const alea_transport_options_t* options) {
+    alea_ray_navigator_set_validation_mode(
+        navigator, options->navigation_validation);
+    if (options->max_navigation_breakpoints)
+        alea_ray_navigator_set_interval_budget(
+            navigator, options->max_navigation_breakpoints);
+    if (options->boundary_distance_tolerance_is_set)
+        alea_ray_navigator_set_boundary_distance_tolerance(
+            navigator, options->boundary_distance_tolerance);
+}
+
+static alea_error_t score_next_event(alea_tally_results_t* tallies,
+    alea_ray_navigator_t* navigator, const alea_nuc_cell_bindings_t* bindings,
+    const alea_transport_options_t* options,
+    alea_nuc_evaluation_workspace_t* workspace, uint32_t history,
+    uint32_t ordinal, uint32_t collision, const double position[3],
+    const double incident[3], const alea_nuc_particle_state_t* outgoing) {
+    const uint32_t mask = outgoing->type == ALEA_NUC_PARTICLE_PHOTON ?
+        ALEA_TALLY_PHOTON : ALEA_TALLY_NEUTRON;
+    const double speed = outgoing->type == ALEA_NUC_PARTICLE_PHOTON ?
+        LIGHT_SPEED_CM_S : neutron_speed(outgoing->energy);
+    double axis[3] = {incident[0], incident[1], incident[2]};
+    /* Match the azimuth basis used by alea_nuc_rotate_direction_internal. */
+    if (fabs(axis[2]) >= 1.0 - 1e-12) {
+        axis[0] = axis[1] = 0.0;
+        axis[2] = copysign(1.0, axis[2]);
+    }
+
+    const alea_tally_plan_t* plan = options->tally_plan;
+    uint64_t entity = alea_rng_transport_entity_id(history, ordinal);
+    alea_rng_event_t rng;
+    if (alea_rng_event_init(&rng, ALEA_RNG_PHILOX4X32_10, options->seed,
+            ALEA_RNG_DOMAIN_TRANSPORT_NEXT_EVENT, entity, collision) != 0)
+        return ALEA_ERR_INVALID_STATE;
+
+    for (size_t i = 0; i < alea_tally_plan_count(plan); ++i) {
+        const alea_tally_surface_t* disk = alea_tally_next_event_disk(
+            plan, i, mask, outgoing->energy);
+        if (!disk) continue;
+
+        alea_nuc_particle_state_t ray = *outgoing;
+        double uniform, probability;
+        if (alea_rng_event_next_uniform(&rng, &uniform) != 0)
+            return ALEA_ERR_INVALID_STATE;
+        alea_error_t err = alea_next_event_direction(disk, position, axis,
+            outgoing->direction, uniform, ray.direction, &probability);
+        if (err != ALEA_OK) return err;
+        if (probability == 0.0) continue;
+
+        /* Any point on the disk is within center distance + radius. Extend
+         * beyond that bound so the hit test sees both ends of a crossing. */
+        double center_distance = hypot(hypot(disk->center[0] - position[0],
+            disk->center[1] - position[1]), disk->center[2] - position[2]);
+        alea_nav_event_t flight = {
+            .kind = ALEA_NAV_DISTANCE_LIMIT,
+            .distance = 2.0 * (center_distance + disk->radius)
+        };
+        if (!isfinite(flight.distance)) return ALEA_ERR_OVERFLOW;
+        for (int j = 0; j < 3; ++j)
+            flight.position[j] = fma(flight.distance, ray.direction[j], position[j]);
+        double distance, mu;
+        err = alea_surface_hit(disk, position, ray.direction, &flight, &distance, &mu);
+        if (err != ALEA_OK) return err;
+        if (distance == 0.0 || mu < disk->mu_min) continue;
+
+        if (!(speed > 0.0) || !isfinite(speed)) return ALEA_ERR_INVALID_STATE;
+        double hit_time = outgoing->time + distance / speed;
+        if (!isfinite(hit_time)) return ALEA_ERR_OVERFLOW;
+        double transmission;
+        alea_nav_location_t location;
+        err = alea_next_event_trace(navigator, bindings, options, workspace,
+            &rng, position, &ray, distance, &transmission, &location);
+        if (err != ALEA_OK) return err;
+        if (transmission == 0.0) continue;
+        err = alea_tally_record_next_event(tallies, plan, i, &location,
+            outgoing->weight * probability * transmission,
+            outgoing->energy, hit_time, mu, mask);
+        if (err != ALEA_OK) return err;
+    }
+    return ALEA_OK;
 }
 
 static alea_error_t draw_optical_depth(uint64_t seed, uint32_t history,
@@ -238,13 +324,18 @@ alea_error_t alea_transport_run_sampled_source(
         .reaction_rate_capacity = reaction_capacity
     };
     alea_ray_navigator_t* navigator = alea_ray_navigator_create(sys);
+    const bool next_event = options->tally_plan &&
+        alea_tally_plan_has_next_event(options->tally_plan);
+    alea_ray_navigator_t* next_event_navigator = next_event ?
+        alea_ray_navigator_create(sys) : NULL;
     alea_tally_results_t* tallies = options->tally_plan ?
         alea_tally_results_create(options->tally_plan) : NULL;
     if (!path_sum || !path_sum_squared || !history_path || !bank || !emitted ||
         !workspace.components || !workspace.component_total ||
         !workspace.component_elastic || !workspace.component_thermal ||
         !workspace.reaction_rates ||
-        !navigator || (options->tally_plan && !tallies)) {
+        !navigator || (next_event && !next_event_navigator) ||
+        (options->tally_plan && !tallies)) {
         free(path_sum); free(path_sum_squared); free(history_path);
         free(bank); free(emitted);
         free(workspace.components); free(workspace.component_total);
@@ -252,16 +343,11 @@ alea_error_t alea_transport_run_sampled_source(
         free(workspace.reaction_rates);
         alea_tally_results_free(tallies);
         alea_ray_navigator_destroy(navigator);
+        alea_ray_navigator_destroy(next_event_navigator);
         return ALEA_ERR_OUT_OF_MEMORY;
     }
-    alea_ray_navigator_set_validation_mode(
-        navigator, options->navigation_validation);
-    if (options->max_navigation_breakpoints)
-        alea_ray_navigator_set_interval_budget(
-            navigator, options->max_navigation_breakpoints);
-    if (options->boundary_distance_tolerance_is_set)
-        alea_ray_navigator_set_boundary_distance_tolerance(
-            navigator, options->boundary_distance_tolerance);
+    configure_navigator(navigator, options);
+    if (next_event_navigator) configure_navigator(next_event_navigator, options);
     alea_transport_result_t result = {
         .cell_count = cell_count, .histories = options->histories,
         .track_length = path_sum, .track_length_squared = path_sum_squared,
@@ -317,6 +403,7 @@ alea_error_t alea_transport_run_sampled_source(
             uint32_t urr_event = 0;
             uint32_t white_events = 0;
             bool finished = false;
+            bool after_action = false;
             uint32_t collisions = 0;
             while (!finished) {
                 if (events >= options->max_events_per_history) {
@@ -450,11 +537,11 @@ alea_error_t alea_transport_run_sampled_source(
                         }
                     }
                     if (surface_scores) {
-                        err = alea_tally_record_surfaces(tallies,
+                        err = alea_tally_record_surfaces_ex(tallies,
                             options->tally_plan, &location, position,
                             particle.direction, &event, particle.weight,
                             particle.energy, particle.time, speed, particle_mask,
-                            particle_ordinal != 0 || collisions != 0);
+                            particle_ordinal != 0 || collisions != 0, after_action);
                         if (err != ALEA_OK) {
                             err = fail_transport(failure, h, events, &location,
                                 position, particle.energy, err);
@@ -482,6 +569,7 @@ alea_error_t alea_transport_run_sampled_source(
                 }
                 memcpy(position, event.position, sizeof(position));
                 if (event.kind == ALEA_NAV_COLLISION) {
+                    after_action = false;
                     err = alea_nuc_evaluation_update_incident(&evaluation, &particle);
                     if (err != ALEA_OK) {
                         err = fail_transport(failure, h, events, &location,
@@ -581,16 +669,30 @@ alea_error_t alea_transport_run_sampled_source(
                         }
                     }
                     if (err != ALEA_OK) break;
+                    double incident[3];
+                    memcpy(incident, particle.direction, sizeof(incident));
                     for (size_t i = 0; i < secondaries.count; ++i) {
                         pending_particle_t* child = &bank[bank_count++];
                         alea_nav_get_recovery_seed(navigator, &child->recovery);
                         child->particle = emitted[i];
                         memcpy(child->position, position, sizeof(position));
                         child->ordinal = (uint32_t)next_ordinal++;
+                        /* A child's birth flight precedes its own collisions. */
+                        if (next_event) {
+                            err = score_next_event(tallies, next_event_navigator,
+                                bindings, options, &workspace, h, child->ordinal,
+                                0, position, incident, &child->particle);
+                            if (err != ALEA_OK) {
+                                err = fail_transport(failure, h, events, &location,
+                                    position, child->particle.energy, err);
+                                break;
+                            }
+                        }
                         if (emitted[i].type == ALEA_NUC_PARTICLE_PHOTON)
                             result.emitted_photons++;
                         else result.emitted_neutrons++;
                     }
+                    if (err != ALEA_OK) break;
                     if (collision.outcome == ALEA_NUC_OUTCOME_ABSORBED) {
                         result.absorbed++;
                         if (particle.type == ALEA_NUC_PARTICLE_PHOTON)
@@ -604,6 +706,16 @@ alea_error_t alea_transport_run_sampled_source(
                             err = fail_transport(failure, h, events, &location,
                                 position, particle.energy, ALEA_ERR_INVALID_STATE);
                             break;
+                        }
+                        if (next_event) {
+                            err = score_next_event(tallies, next_event_navigator,
+                                bindings, options, &workspace, h, particle_ordinal,
+                                collisions, position, incident, &particle);
+                            if (err != ALEA_OK) {
+                                err = fail_transport(failure, h, events, &location,
+                                    position, particle.energy, err);
+                                break;
+                            }
                         }
                         if (alea_ray_navigator_set_direction(navigator,
                                 particle.direction) != 0) {
@@ -654,6 +766,7 @@ alea_error_t alea_transport_run_sampled_source(
                         break;
                     }
                     result.reflections++;
+                    after_action = true;
                 } else if (event.kind == ALEA_NAV_BOUNDARY_ACTION &&
                            event.boundary_type == ALEA_BOUNDARY_WHITE) {
                     double reflected[3];
@@ -672,6 +785,7 @@ alea_error_t alea_transport_run_sampled_source(
                         break;
                     }
                     result.reflections++;
+                    after_action = true;
                 } else if (event.kind == ALEA_NAV_BOUNDARY_ACTION &&
                            event.boundary_type == ALEA_BOUNDARY_PERIODIC) {
                     if (alea_ray_navigator_apply_periodic(navigator, position,
@@ -682,6 +796,7 @@ alea_error_t alea_transport_run_sampled_source(
                     }
                     result.boundary_crossings++;
                     result.periodic_crossings++;
+                    after_action = true;
                 } else if (event.kind == ALEA_NAV_DISTANCE_LIMIT) {
                     /* Continue with the same optical-depth draw. */
                 } else {
@@ -723,6 +838,7 @@ alea_error_t alea_transport_run_sampled_source(
     }
     alea_ray_navigator_recovery_stats(navigator, &result.recovery);
     alea_ray_navigator_destroy(navigator);
+    alea_ray_navigator_destroy(next_event_navigator);
     free(history_path);
     free(bank);
     free(emitted);

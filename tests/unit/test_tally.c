@@ -582,4 +582,212 @@ TEST(boundary_tally_scores_navigator_events_in_both_directions) {
     alea_destroy(sys);
 }
 
+TEST(next_event_disk_registration_and_result_metadata) {
+    alea_system_t* sys = alea_create();
+    ASSERT_NOT_NULL(sys);
+    alea_tally_plan_t* plan = alea_tally_plan_create(sys);
+    ASSERT_NOT_NULL(plan);
+    alea_tally_spec_t spec = {
+        .score = ALEA_TALLY_SURFACE_CURRENT, .domain = ALEA_TALLY_SURFACE
+    };
+    alea_tally_surface_t disk = {
+        .shape = ALEA_TALLY_PLANE, .normal = {-2, 0, 0}, .radius = 1,
+        .history = ALEA_TALLY_COLLIDED
+    };
+    size_t index = SIZE_MAX;
+    ASSERT_EQ(alea_tally_plan_add_next_event_disk(plan, &spec, NULL, &index),
+              ALEA_ERR_NULL_ARG);
+    ASSERT_EQ(alea_tally_plan_add_next_event_disk(plan, &spec, &disk, &index),
+              ALEA_ERR_INVALID_ARG);
+    disk.shape = ALEA_TALLY_DISK;
+    for (int history = ALEA_TALLY_ANY_HISTORY; history < ALEA_TALLY_COLLIDED;
+         ++history) {
+        disk.history = history;
+        ASSERT_EQ(alea_tally_plan_add_next_event_disk(plan, &spec, &disk, &index),
+                  ALEA_ERR_INVALID_ARG);
+    }
+    disk.history = ALEA_TALLY_COLLIDED;
+    disk.radius = 0;
+    ASSERT_EQ(alea_tally_plan_add_next_event_disk(plan, &spec, &disk, &index),
+              ALEA_ERR_INVALID_ARG);
+    disk.radius = 1;
+    spec.score = ALEA_TALLY_COLLISION;
+    ASSERT_EQ(alea_tally_plan_add_next_event_disk(plan, &spec, &disk, &index),
+              ALEA_ERR_INVALID_ARG);
+    spec.score = ALEA_TALLY_SURFACE_CURRENT;
+    spec.reaction_mt = 2;
+    ASSERT_EQ(alea_tally_plan_add_next_event_disk(plan, &spec, &disk, &index),
+              ALEA_ERR_INVALID_ARG);
+    spec.reaction_mt = 0;
+    ASSERT_EQ(index, SIZE_MAX);
+    ASSERT_EQ(alea_tally_plan_count(plan), 0);
+    ASSERT_EQ(alea_tally_plan_has_next_event(NULL), 0);
+    ASSERT_EQ(alea_tally_plan_has_next_event(plan), 0);
+    ASSERT_EQ(alea_tally_plan_add_next_event_disk(plan, &spec, &disk, &index),
+              ALEA_OK);
+    ASSERT_EQ(index, 0);
+    ASSERT_EQ(alea_tally_plan_has_next_event(plan), 1);
+    ASSERT_EQ(alea_tally_plan_has_surface_scores(plan), 1);
+    ASSERT_EQ(alea_tally_plan_add_surface(plan, &spec, &disk, NULL), ALEA_OK);
+    const alea_tally_spec_t cell_spec = {
+        .score = ALEA_TALLY_COLLISION, .domain = ALEA_TALLY_CELL
+    };
+    ASSERT_EQ(alea_tally_plan_add(plan, &cell_spec, NULL), ALEA_OK);
+    const alea_tally_surface_t* prepared = alea_tally_next_event_disk(
+        plan, index, ALEA_TALLY_NEUTRON, 2);
+    ASSERT_NOT_NULL(prepared);
+    ASSERT_NEAR(prepared->normal[0], -1, 1e-12);
+    ASSERT_TRUE(alea_tally_next_event_disk(plan, index, ALEA_TALLY_PHOTON, 2)
+                == prepared);
+    ASSERT_TRUE(alea_tally_next_event_disk(plan, 1, ALEA_TALLY_NEUTRON, 2)
+                == NULL);
+    ASSERT_TRUE(alea_tally_next_event_disk(plan, 3, ALEA_TALLY_NEUTRON, 2)
+                == NULL);
+    alea_tally_results_t* results = alea_tally_results_create(plan);
+    ASSERT_NOT_NULL(results);
+    alea_tally_plan_free(plan);
+    alea_destroy(sys);
+    alea_tally_results_finalize(results);
+    ASSERT_EQ(alea_tally_results_is_next_event(results, index), 1);
+    ASSERT_EQ(alea_tally_results_is_next_event(results, 1), 0);
+    ASSERT_EQ(alea_tally_results_is_next_event(results, 2), 0);
+    ASSERT_EQ(alea_tally_results_is_next_event(results, 3), 0);
+    ASSERT_EQ(alea_tally_results_is_next_event(NULL, index), 0);
+    alea_tally_surface_t registered;
+    ASSERT_EQ(alea_tally_results_surface(results, index, &registered), ALEA_OK);
+    ASSERT_EQ(registered.shape, ALEA_TALLY_DISK);
+    ASSERT_EQ(registered.history, ALEA_TALLY_COLLIDED);
+    ASSERT_NEAR(registered.normal[0], -1, 1e-12);
+    alea_tally_results_free(results);
+}
+
+TEST(next_event_disk_filters_and_bins_hits_with_response) {
+    alea_system_t* sys = alea_create();
+    ASSERT_NOT_NULL(sys);
+    alea_tally_plan_t* plan = alea_tally_plan_create(sys);
+    ASSERT_NOT_NULL(plan);
+    const alea_tally_spec_t spec = {
+        .score = ALEA_TALLY_SURFACE_CURRENT, .domain = ALEA_TALLY_SURFACE,
+        .particle_mask = ALEA_TALLY_PHOTON, .material_id = 7,
+        .energy_min = 0.5, .energy_max = 5,
+        .energy_edges = (const double[]){0, 2, 4}, .energy_group_count = 2,
+        .time_min = 1, .time_max = 2
+    };
+    const alea_tally_surface_t disk = {
+        .shape = ALEA_TALLY_DISK, .normal = {-1, 0, 0}, .radius = 1,
+        .history = ALEA_TALLY_COLLIDED, .mu_min = 0.4,
+        .mu_edges = (const double[]){0.25, 0.5, 1}, .mu_bin_count = 2,
+        .response = (const double[]){2, 3}
+    };
+    size_t index;
+    ASSERT_EQ(alea_tally_plan_add_next_event_disk(plan, &spec, &disk, &index),
+              ALEA_OK);
+    ASSERT_NOT_NULL(alea_tally_next_event_disk(plan, index, ALEA_TALLY_PHOTON, 2));
+    ASSERT_TRUE(alea_tally_next_event_disk(plan, index, ALEA_TALLY_NEUTRON, 2)
+                == NULL);
+    ASSERT_TRUE(alea_tally_next_event_disk(plan, index, ALEA_TALLY_PHOTON, 0.25)
+                == NULL);
+    ASSERT_TRUE(alea_tally_next_event_disk(plan, index, ALEA_TALLY_PHOTON, 4)
+                == NULL);
+    alea_tally_results_t* results = alea_tally_results_create(plan);
+    ASSERT_NOT_NULL(results);
+    const alea_nav_location_t incident = {.kind = ALEA_NAV_MATERIAL,
+        .material_id = 7};
+    const alea_nav_location_t void_location = {.kind = ALEA_NAV_VOID};
+    const struct {
+        const alea_nav_location_t* location;
+        double weight, energy, time, mu;
+        uint32_t particle_mask;
+    } hits[] = {
+        {&incident, 1, 1, 1, 0.4, ALEA_TALLY_PHOTON},
+        {&incident, 2, 1, 1, 1, ALEA_TALLY_PHOTON},
+        {&incident, 3, 2, 1, 0.45, ALEA_TALLY_PHOTON},
+        {&incident, 1, 2, 1, 0.5, ALEA_TALLY_PHOTON},
+        {&incident, 2, 3, 1.5, 1, ALEA_TALLY_PHOTON},
+        {&incident, 100, 2, 0.5, 0.5, ALEA_TALLY_PHOTON},
+        {&incident, 100, 2, 2, 0.5, ALEA_TALLY_PHOTON},
+        {&incident, 100, 2, 1, 0.5, ALEA_TALLY_NEUTRON},
+        {&incident, 100, 0.25, 1, 0.5, ALEA_TALLY_PHOTON},
+        {&incident, 100, 4, 1, 0.5, ALEA_TALLY_PHOTON},
+        {&incident, 100, 2, 1, 0.3, ALEA_TALLY_PHOTON},
+        {&void_location, 100, 2, 1, 0.5, ALEA_TALLY_PHOTON}
+    };
+    for (size_t i = 0; i < sizeof(hits) / sizeof(hits[0]); ++i)
+        ASSERT_EQ(alea_tally_record_next_event(results, plan, index,
+            hits[i].location, hits[i].weight, hits[i].energy, hits[i].time,
+            hits[i].mu, hits[i].particle_mask), ALEA_OK);
+    ASSERT_EQ(alea_tally_commit_history(results), ALEA_OK);
+    ASSERT_EQ(alea_tally_record_next_event(results, plan, index, &incident,
+        1, 2, 1, 1, ALEA_TALLY_PHOTON), ALEA_OK);
+    ASSERT_EQ(alea_tally_commit_history(results), ALEA_OK);
+    ASSERT_EQ(alea_tally_commit_history(results), ALEA_OK);
+    alea_tally_view_t view;
+    ASSERT_EQ(alea_tally_results_view(results, index, &view), ALEA_OK);
+    ASSERT_EQ(view.bin_count, 4);
+    ASSERT_EQ(view.histories, 3);
+    const double sums[] = {2, 4, 9, 12};
+    const double squares[] = {4, 16, 81, 90};
+    for (size_t bin = 0; bin < view.bin_count; ++bin) {
+        ASSERT_NEAR(view.sum[bin], sums[bin], 1e-12);
+        ASSERT_NEAR(view.sum_squared[bin], squares[bin], 1e-12);
+    }
+    alea_tally_results_free(results);
+    alea_tally_plan_free(plan);
+    alea_destroy(sys);
+}
+
+TEST(next_event_disk_scores_crossings_only_after_boundary_actions) {
+    alea_system_t* sys = alea_create();
+    ASSERT_NOT_NULL(sys);
+    alea_tally_plan_t* plan = alea_tally_plan_create(sys);
+    ASSERT_NOT_NULL(plan);
+    const alea_tally_spec_t spec = {
+        .score = ALEA_TALLY_SURFACE_CURRENT, .domain = ALEA_TALLY_SURFACE
+    };
+    const alea_tally_surface_t disk = {
+        .shape = ALEA_TALLY_DISK, .normal = {-1, 0, 0}, .radius = 1,
+        .history = ALEA_TALLY_COLLIDED
+    };
+    size_t analogue, next_event;
+    ASSERT_EQ(alea_tally_plan_add_surface(plan, &spec, &disk, &analogue), ALEA_OK);
+    ASSERT_EQ(alea_tally_plan_has_next_event(plan), 0);
+    ASSERT_EQ(alea_tally_plan_add_next_event_disk(plan, &spec, &disk, &next_event),
+              ALEA_OK);
+    alea_tally_results_t* results = alea_tally_results_create(plan);
+    ASSERT_NOT_NULL(results);
+    const alea_nav_location_t incident = {.kind = ALEA_NAV_VOID};
+    const double start[3] = {-1, 0, 0}, direction[3] = {1, 0, 0};
+    const alea_nav_event_t flight = {
+        .kind = ALEA_NAV_DISTANCE_LIMIT, .distance = 2, .position = {1, 0, 0}
+    };
+    ASSERT_EQ(alea_tally_record_next_event(results, plan, analogue, &incident,
+        100, 2, 1, 1, ALEA_TALLY_NEUTRON), ALEA_ERR_INVALID_ARG);
+    ASSERT_EQ(alea_tally_record_next_event(results, plan, next_event, &incident,
+        0.5, 2, 1, 1, ALEA_TALLY_NEUTRON), ALEA_OK);
+    ASSERT_EQ(alea_tally_record_surfaces(results, plan, &incident, start,
+        direction, &flight, 2, 2, 0, 1, ALEA_TALLY_NEUTRON, 1), ALEA_OK);
+    ASSERT_EQ(alea_tally_record_surfaces_ex(results, plan, &incident, start,
+        direction, &flight, 3, 2, 0, 1, ALEA_TALLY_PHOTON, 1, 0), ALEA_OK);
+    ASSERT_EQ(alea_tally_record_surfaces_ex(results, plan, &incident, start,
+        direction, &flight, 5, 2, 0, 1, ALEA_TALLY_PHOTON, 1, 1), ALEA_OK);
+    ASSERT_EQ(alea_tally_record_surfaces_ex(results, plan, &incident, start,
+        direction, &flight, 100, 2, 0, 1, ALEA_TALLY_PHOTON, 0, 1), ALEA_OK);
+    ASSERT_EQ(alea_tally_commit_history(results), ALEA_OK);
+    ASSERT_EQ(alea_tally_record_next_event(results, plan, next_event, &incident,
+        0.25, 2, 1, 1, ALEA_TALLY_PHOTON), ALEA_OK);
+    ASSERT_EQ(alea_tally_commit_history(results), ALEA_OK);
+    alea_tally_view_t view;
+    ASSERT_EQ(alea_tally_results_view(results, analogue, &view), ALEA_OK);
+    ASSERT_EQ(view.histories, 2);
+    ASSERT_NEAR(view.sum[0], 10, 1e-12);
+    ASSERT_NEAR(view.sum_squared[0], 100, 1e-12);
+    ASSERT_EQ(alea_tally_results_view(results, next_event, &view), ALEA_OK);
+    ASSERT_EQ(view.histories, 2);
+    ASSERT_NEAR(view.sum[0], 5.75, 1e-12);
+    ASSERT_NEAR(view.sum_squared[0], 30.3125, 1e-12);
+    alea_tally_results_free(results);
+    alea_tally_plan_free(plan);
+    alea_destroy(sys);
+}
+
 TEST_MAIN()
