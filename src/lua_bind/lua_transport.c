@@ -213,13 +213,15 @@ static alea_source_t* source_from_table_depth(lua_State* L, int idx,
     memset(buffers, 0, sizeof(*buffers));
     luaL_setmetatable(L, SOURCE_BUFFERS_MT);
     alea_source_spec_t spec = {0};
+    int has_sphere_bias = 0;
+    double bias_center[3], bias_radius = 0, bias_fraction = 0;
     double *angle_mu = NULL, *angle_pdf = NULL;
     double *r_edges = NULL, *z_edges = NULL, *emissivity = NULL;
     spec.weight = number_field(L, idx, "weight", 1);
     spec.particle = (alea_nuc_particle_t)enum_field(L, idx, "particle", particles, 2, 0);
     if (has_field(L, idx, "kind") || has_field(L, idx, "position") ||
         has_field(L, idx, "direction") || has_field(L, idx, "lower") ||
-        has_field(L, idx, "upper"))
+        has_field(L, idx, "upper") || has_field(L, idx, "sphere_bias"))
         luaL_error(L, "put spatial and angular fields inside space and angle");
     {
         lua_getfield(L, idx, "space");
@@ -276,6 +278,21 @@ static alea_source_t* source_from_table_depth(lua_State* L, int idx,
         int angular = enum_field(L, lua_absindex(L, -1), "type", angles, 6, -1);
         if (angular < 0) luaL_error(L, "angle requires type");
         spec.angle = (alea_source_angle_t)angular;
+        lua_getfield(L, -1, "sphere_bias");
+        if (!lua_isnil(L, -1)) {
+            if (spec.angle != ALEA_SOURCE_ISOTROPIC)
+                luaL_error(L, "sphere_bias requires an isotropic angle");
+            luaL_checktype(L, -1, LUA_TTABLE);
+            vec3_field(L, lua_absindex(L, -1), "center", bias_center, 1);
+            lua_getfield(L, -1, "radius");
+            bias_radius = luaL_checknumber(L, -1);
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "fraction");
+            bias_fraction = luaL_checknumber(L, -1);
+            lua_pop(L, 1);
+            has_sphere_bias = 1;
+        }
+        lua_pop(L, 1);
         if (angular == 0 || angular == 2 || angular == 3 || angular == 4)
             vec3_field(L, lua_absindex(L, -1), "direction", spec.direction, 1);
         if (angular == 2) {
@@ -476,7 +493,10 @@ static alea_source_t* source_from_table_depth(lua_State* L, int idx,
         spec.mesh_values = buffers->mesh_values;
     }
     alea_source_t* source = NULL;
-    alea_error_t err = alea_source_prepare(&spec, &source);
+    alea_error_t err = has_sphere_bias
+        ? alea_source_prepare_sphere_bias(&spec, bias_center, bias_radius,
+                                         bias_fraction, &source)
+        : alea_source_prepare(&spec, &source);
     source_buffers_release(buffers);
     lua_pop(L, 1);
     if (err != ALEA_OK) luaL_error(L, "invalid source: %s", alea_error_string(err));
@@ -513,6 +533,13 @@ static int source_integrated_emissivity(lua_State* L) {
 }
 
 static int sample_source(lua_State* L) {
+    lua_Integer count = luaL_optinteger(L, 2, 1);
+    lua_Integer seed = luaL_optinteger(L, 3, 1);
+    lua_Integer offset = luaL_optinteger(L, 4, 0);
+    if (count < 0 || count > 1000000 || seed < 0 || offset < 0 ||
+        (uint64_t)offset > UINT32_MAX ||
+        (count && (uint64_t)(count - 1) > UINT32_MAX - (uint64_t)offset))
+        return luaL_error(L, "invalid source preview range");
     alea_source_t* owned = NULL;
     alea_source_t* source;
     if (luaL_testudata(L, 1, SOURCE_MT)) {
@@ -526,13 +553,6 @@ static int sample_source(lua_State* L) {
         owned = source = source_from_table(L, 1);
         *guard = owned;
     }
-    lua_Integer count = luaL_optinteger(L, 2, 1);
-    lua_Integer seed = luaL_optinteger(L, 3, 1);
-    lua_Integer offset = luaL_optinteger(L, 4, 0);
-    if (count < 0 || count > 1000000 || seed < 0 || offset < 0 ||
-        (uint64_t)offset > UINT32_MAX ||
-        (count && (uint64_t)(count - 1) > UINT32_MAX - (uint64_t)offset))
-        return luaL_error(L, "invalid source preview range");
     lua_createtable(L, 0, 7);
     const char* names[] = {"position", "direction", "energy", "time",
                            "weight", "particle", "history_id"};

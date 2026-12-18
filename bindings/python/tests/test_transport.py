@@ -70,6 +70,7 @@ PLANE_CURRENT = {
     "score": "surface_current", "domain": "surface", "shape": "plane",
     "center": [1, 0, 0], "normal": [-2, 0, 0],
 }
+SPHERE_BIAS = {"center": [5.5, 0, 0], "radius": 2.17, "fraction": 0.8}
 
 
 @pytest.fixture
@@ -200,6 +201,43 @@ def test_surface_current_disk_solid_angle_and_uncertainty(surface_transport):
     probability = (1 - cutoff) / 2
     error = 2 * np.sqrt(probability * (1 - probability) / histories)
     assert tally["mean"][0] == pytest.approx(2 * probability, abs=5 * error)
+
+
+def test_sphere_bias_disk_tally_reduces_variance(surface_transport):
+    analogue = {
+        "particle": "photon", "energy": 2.0, "weight": 2.0,
+        "space": {"type": "point", "position": [0, 0, 0]},
+        "angle": {"type": "isotropic"},
+    }
+    biased = {**analogue, "angle": {"type": "isotropic", "sphere_bias": SPHERE_BIAS}}
+    histories, seed = 8192, 41
+    radius = 0.375
+    disk = {**PLANE_CURRENT, "shape": "disk", "radius": radius, "history": "uncollided"}
+    cutoff = 1 / np.hypot(1, radius)
+    disk_fraction = (1 - cutoff) / 2
+    sphere_cutoff = np.sqrt(1 - (SPHERE_BIAS["radius"] / SPHERE_BIAS["center"][0])**2)
+    assert cutoff > sphere_cutoff
+    sphere_fraction = (1 - sphere_cutoff) / 2
+    fraction = SPHERE_BIAS["fraction"]
+    biased_density_ratio = 1 - fraction + fraction / sphere_fraction
+
+    errors = []
+    for source, density_ratio in [(analogue, 1), (biased, biased_density_ratio)]:
+        samples = pyalea.sample_source(source, histories, seed)
+        events = samples["weight"] * (samples["direction"][:, 0] >= cutoff)
+        tally, = surface_transport([disk], histories=histories, seed=seed, source=source)["tallies"]
+        assert tally["sum"][0] == pytest.approx(events.sum())
+        assert tally["sum_squared"][0] == pytest.approx(np.square(events).sum())
+        error = tally["standard_error"][0]
+        assert error == pytest.approx(events.std(ddof=1) / np.sqrt(histories))
+
+        weight = analogue["weight"]
+        exact_mean = weight * disk_fraction
+        exact_error = weight * np.sqrt(disk_fraction * (1 / density_ratio - disk_fraction)
+                                       / histories)
+        assert tally["mean"][0] == pytest.approx(exact_mean, abs=5 * exact_error)
+        errors.append(error)
+    assert errors[1] < errors[0] / 4
 
 
 def test_surface_current_boundary_and_reflection(surface_transport):
@@ -470,6 +508,111 @@ def test_angular_distributions(angle, expected):
     })
     samples = pyalea.sample_source(source, 10000, 19)
     assert np.mean(samples["direction"][:, 2]) == pytest.approx(expected, abs=0.02)
+
+
+def test_sphere_bias_is_conditional_on_emission_position():
+    spec = {
+        "space": {"type": "line", "start": [1, -4, 0.5], "end": [7, 4, 0.5]},
+        "angle": {"type": "isotropic", "sphere_bias": SPHERE_BIAS},
+        "energy": 14.1, "weight": 2.5,
+    }
+    source = pyalea.Source(spec)
+    samples = pyalea.sample_source(source, 20000, 19, 40)
+    direction = samples["direction"]
+    np.testing.assert_allclose(np.linalg.norm(direction, axis=1), 1, atol=1e-14, rtol=0)
+    to_center = SPHERE_BIAS["center"] - samples["position"]
+    distance = np.linalg.norm(to_center, axis=1)
+    radius = SPHERE_BIAS["radius"]
+    outside = distance > radius
+    assert np.any(outside) and np.any(~outside)
+    np.testing.assert_array_equal(samples["weight"][~outside], spec["weight"])
+
+    cutoff = np.sqrt(1 - (radius / distance[outside])**2)
+    cosine = np.sum(direction[outside] * to_center[outside], axis=1) / distance[outside]
+    in_cone = cosine >= cutoff
+    assert np.any(in_cone) and np.any(~in_cone)
+    cone_fraction = (1 - cutoff) / 2
+    fraction = SPHERE_BIAS["fraction"]
+    np.testing.assert_allclose(
+        samples["weight"][outside],
+        spec["weight"] / (1 - fraction + fraction * in_cone / cone_fraction),
+        rtol=1e-12,
+    )
+    hit_probability = fraction + (1 - fraction) * cone_fraction
+    hit_stddev = np.sqrt(np.sum(hit_probability * (1 - hit_probability)))
+    assert in_cone.sum() == pytest.approx(hit_probability.sum(), abs=5 * hit_stddev)
+    cone_cosine = (cosine[in_cone] - cutoff[in_cone]) / (1 - cutoff[in_cone])
+    assert cone_cosine.mean() == pytest.approx(0.5, abs=5 / np.sqrt(12 * in_cone.sum()))
+
+    replay = pyalea.sample_source(spec, 7, 19, 163)
+    for field in samples:
+        np.testing.assert_array_equal(replay[field], samples[field][123:130])
+
+
+@pytest.mark.parametrize("position", [[5.5, 0, 0], [5.5, 2.17, 0]])
+def test_sphere_bias_falls_back_to_isotropic_at_or_inside_target(position):
+    samples = pyalea.sample_source({
+        "space": {"type": "point", "position": position},
+        "angle": {"type": "isotropic", "sphere_bias": SPHERE_BIAS},
+        "energy": 14.1, "weight": 2.5,
+    }, 4096, 19)
+    np.testing.assert_array_equal(samples["weight"], 2.5)
+    direction = samples["direction"]
+    np.testing.assert_allclose(direction.mean(axis=0), 0, atol=0.05)
+    np.testing.assert_allclose(np.square(direction).mean(axis=0), 1 / 3, atol=0.025)
+
+
+def test_sphere_bias_zero_fraction_replays_unbiased_source():
+    analogue = {
+        "space": {"type": "box", "lower": [-1, -1, -1], "upper": [1, 1, 1]},
+        "angle": {"type": "isotropic"},
+        "energy": {"type": "lines", "values": [2.45, 14.1], "weights": [1, 3]},
+        "weight": 2.5,
+    }
+    biased = {**analogue, "angle": {
+        "type": "isotropic", "sphere_bias": {**SPHERE_BIAS, "fraction": 0.0},
+    }}
+    reference = pyalea.sample_source(analogue, 100, 19, 40)
+    replay = pyalea.sample_source(pyalea.Source(biased), 100, 19, 40)
+    for field in reference:
+        np.testing.assert_array_equal(replay[field], reference[field])
+
+
+@pytest.mark.parametrize("bias, exception", [
+    (None, TypeError),
+    ([], TypeError),
+    *[({name: value for name, value in SPHERE_BIAS.items() if name != missing}, ValueError)
+      for missing in SPHERE_BIAS],
+    ({**SPHERE_BIAS, "center": [0, 0]}, ValueError),
+    ({**SPHERE_BIAS, "center": [0, 0, 0, 0]}, ValueError),
+    ({**SPHERE_BIAS, "center": {0: 0, 1: 0, 2: 0}}, TypeError),
+    ({**SPHERE_BIAS, "center": b"abc"}, TypeError),
+    ({**SPHERE_BIAS, "center": ["0", 0, 0]}, TypeError),
+    ({**SPHERE_BIAS, "center": [np.inf, 0, 0]}, ValueError),
+    ({**SPHERE_BIAS, "center": [0, np.nan, 0]}, ValueError),
+    *[({**SPHERE_BIAS, "radius": value}, ValueError) for value in (0, -1, np.inf, np.nan)],
+    *[({**SPHERE_BIAS, "fraction": value}, ValueError)
+      for value in (-0.1, 1, 1.1, np.inf, np.nan)],
+    ({**SPHERE_BIAS, "radius": "2.17"}, TypeError),
+    ({**SPHERE_BIAS, "fraction": "0.8"}, TypeError),
+])
+def test_sphere_bias_rejects_malformed_input(bias, exception):
+    with pytest.raises(exception):
+        pyalea.Source({
+            "space": {"type": "point", "position": [0, 0, 0]},
+            "angle": {"type": "isotropic", "sphere_bias": bias},
+            "energy": 14.1,
+        })
+
+
+def test_sphere_bias_rejects_nonisotropic_angle_and_top_level_field():
+    spec = {"space": {"type": "point", "position": [0, 0, 0]}, "energy": 14.1}
+    with pytest.raises(ValueError, match="requires an isotropic angle"):
+        pyalea.Source({**spec, "angle": {
+            "type": "monodirectional", "direction": [1, 0, 0], "sphere_bias": SPHERE_BIAS,
+        }})
+    with pytest.raises(ValueError, match="inside space and angle"):
+        pyalea.Source({**spec, "angle": {"type": "isotropic"}, "sphere_bias": SPHERE_BIAS})
 
 
 def test_radial_direction_uses_sampled_position():

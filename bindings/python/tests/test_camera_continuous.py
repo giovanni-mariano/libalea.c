@@ -7,6 +7,7 @@ import math
 import runpy
 import sys
 from contextlib import contextmanager
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -131,9 +132,23 @@ def test_pool_history_moments(camera):
         pool([chunks[0], *chunks], 5)
 
 
-def test_cli_and_chunk_completion(camera, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("bias_args", "expected_bias"), [
+    ([], None),
+    (["--bias-fraction", "0", "--bias-target", "apertures"], None),
+    (["--bias-fraction", ".8"], ([5.5, 0., 0.], math.sqrt(4.69))),
+    (["--bias-fraction", ".8", "--bias-target", "apertures"], ([6.7, 0., 0.], .58)),
+])
+def test_cli_and_chunk_completion(camera, tmp_path, monkeypatch, bias_args, expected_bias):
     calls = []
     xsdir = object()
+    expected_source = dict(
+        particle="neutron", energy=14.1, angle=dict(type="isotropic"),
+        space=dict(type="torus", major_radius=3., minor_radius=1.))
+    if expected_bias:
+        center, radius = expected_bias
+        expected_source["angle"]["sphere_bias"] = dict(
+            center=center, radius=math.nextafter(radius, math.inf), fraction=.8)
+    score = .25 if expected_bias else 1.
 
     @contextmanager
     def camera_xsdir(root, metadata):
@@ -150,15 +165,13 @@ def test_cli_and_chunk_completion(camera, tmp_path, monkeypatch):
         assert data is xsdir
         assert system.material_at(4.6, 0, 0) == 1
         assert config["coupled"] is True
-        assert config["source"] == dict(
-            particle="neutron", energy=14.1, angle=dict(type="isotropic"),
-            space=dict(type="torus", major_radius=3., minor_radius=1.))
+        assert config["source"] == expected_source
         assert config["seed"] == 12
         count = config["histories"]
         calls.append(config["history_offset"])
         return dict(histories=count, tallies=[
-            dict(histories=count, bin_count=1, sum=[1 if index < 2 else 0],
-                 sum_squared=[1 if index < 2 else 0])
+            dict(histories=count, bin_count=1, sum=[score if index < 2 else 0],
+                 sum_squared=[score**2 if index < 2 else 0])
             for index in range(8)
         ])
 
@@ -166,18 +179,23 @@ def test_cli_and_chunk_completion(camera, tmp_path, monkeypatch):
     monkeypatch.setattr(pyalea, "transport_run", transport)
     output = tmp_path / "output"
     monkeypatch.setattr(sys, "argv", [str(EXAMPLE), str(tmp_path), str(output),
-                                     "--histories", "4", "--seed", "12", "--jobs", "1"])
+                                     "--histories", "4", "--seed", "12", "--jobs", "1",
+                                     *bias_args])
     camera["main"]()
     assert calls == ["open", 0, "close"]
     report = json.loads((output / "report.json").read_text())
+    provenance = report["provenance"]
+    assert provenance["source"] == dict(expected_source, emission_per_s=1e6)
     assert report["histories_requested"] == report["histories_completed"] == 4
-    assert report["rates"][0]["counts_per_s"] == 250_000
-    assert report["rates"][0]["standard_error_per_s"] == 250_000
+    assert report["rates"][0]["sum"] == score
+    assert report["rates"][0]["sum_squared"] == score**2
+    assert report["rates"][0]["counts_per_s"] == 250_000 * score
+    assert report["rates"][0]["standard_error_per_s"] == 250_000 * score
     assert report["rates"][7]["standard_error_per_s"] is None
     with (output / "rates.csv").open(newline="") as stream:
         rows = list(csv.DictReader(stream))
     assert len(rows) == 8
-    assert rows[0]["standard_error_per_s"] == "250000.0"
+    assert float(rows[0]["standard_error_per_s"]) == 250_000 * score
     assert rows[7]["standard_error_per_s"] == ""
 
     def incomplete(system, data, config):
@@ -186,8 +204,121 @@ def test_cli_and_chunk_completion(camera, tmp_path, monkeypatch):
         return result
 
     monkeypatch.setattr(pyalea, "transport_run", incomplete)
-    provenance = report["provenance"]
     with pytest.raises(RuntimeError, match="histories 6..9"):
         camera["run_chunk"](tmp_path, provenance["material_metadata"], provenance["mcnp_deck"],
-                            12, (6, 4))
+                            12, (6, 4), source=expected_source)
     assert calls[-3:] == ["open", 6, "close"]
+
+
+@pytest.mark.parametrize(("args", "message", "code"), [
+    (["--bias-fraction", "nan"], "bias fraction must be in", 1),
+    (["--bias-fraction", "1"], "bias fraction must be in", 1),
+    (["--bias-target", "other"], "invalid choice", 2),
+])
+def test_cli_rejects_invalid_bias(camera, tmp_path, monkeypatch, capsys, args, message, code):
+    output = tmp_path / "output"
+    monkeypatch.setattr(sys, "argv", [str(EXAMPLE), str(tmp_path), str(output), *args])
+    with pytest.raises(SystemExit) as exc:
+        camera["main"]()
+    assert exc.value.code == code
+    assert message in capsys.readouterr().err
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(("options", "message"), [
+    (dict(bias_fraction=-.01), "bias fraction"),
+    (dict(bias_fraction=math.inf), "bias fraction"),
+    (dict(bias_target="other"), "bias target"),
+])
+def test_solve_rejects_invalid_bias(camera, tmp_path, options, message):
+    with pytest.raises(ValueError, match=message):
+        camera["solve"](tmp_path, histories=1, seed=12, jobs=1, **options)
+
+
+@pytest.mark.parametrize("target", ["assembly", "apertures"])
+def test_camera_bias_weights_and_replay(camera, target):
+    fraction = .8
+    spec = camera["camera_source"](fraction, target)
+    sphere = spec["angle"]["sphere_bias"]
+    center, radius = sphere["center"], sphere["radius"]
+    if target == "assembly":
+        for corner in product((4.5, 5., 6.5), (-1.2, 1.2), (-1.5, 1.5)):
+            assert math.dist(center, corner) < radius
+    for tally in camera["camera_tallies"]():
+        x, y, z = tally["center"]
+        disk_edge = [x, y, z + math.copysign(tally["radius"], z)]
+        assert math.dist(center, disk_edge) <= radius
+
+    weight = 2.5
+    source = pyalea.Source(dict(spec, weight=weight))
+    count, seed, offset = 32_000, 73, 101
+    samples = pyalea.sample_source(source, count, seed, offset)
+    replay = pyalea.sample_source(source, 41, seed, offset + 27)
+    for field in samples:
+        np.testing.assert_array_equal(replay[field], samples[field][27:68])
+
+    analogue = dict(camera["SOURCE"], weight=weight)
+    zero = dict(spec, weight=weight, angle=dict(
+        type="isotropic", sphere_bias=dict(sphere, fraction=0.)))
+    plain = pyalea.sample_source(analogue, 100, seed, offset)
+    zero_samples = pyalea.sample_source(zero, 100, seed, offset)
+    for field in plain:
+        np.testing.assert_array_equal(zero_samples[field], plain[field])
+    np.testing.assert_array_equal(samples["position"][:100], plain["position"])
+
+    toward_target = np.asarray(center) - samples["position"]
+    distance = np.linalg.norm(toward_target, axis=1)
+    outside = distance > radius
+    if target == "assembly":
+        assert np.any(~outside)
+    np.testing.assert_array_equal(samples["weight"][~outside], weight)
+    direction = samples["direction"][outside]
+    np.testing.assert_allclose(np.linalg.norm(direction, axis=1), 1., atol=1e-14)
+    d = distance[outside]
+    mu = np.sum(direction * toward_target[outside], axis=1) / d
+    sin_squared = (radius / d)**2
+    mu_min = np.sqrt(1. - sin_squared)
+    cone_fraction = sin_squared / (2. * (1. + mu_min))
+    hit = mu >= mu_min
+    assert hit.any() and (~hit).any()
+    np.testing.assert_allclose(samples["weight"][outside],
+                               weight / (1. - fraction + fraction * hit / cone_fraction),
+                               rtol=2e-12, atol=0)
+
+    # Check the hit probability conditional on the source distance, and the
+    # uniform solid-angle law within each origin's cone.
+    hit_probability = fraction + (1. - fraction) * cone_fraction
+    near = d < np.median(d)
+    for group in (near, ~near):
+        expected = hit_probability[group]
+        assert abs(hit[group].sum() - expected.sum()) < 6 * np.sqrt(
+            np.sum(expected * (1. - expected)))
+        selected = group & hit
+        scaled_mu = (1. - mu[selected]) / (2. * cone_fraction[selected])
+        assert scaled_mu.mean() == pytest.approx(.5, abs=.015)
+
+
+@pytest.mark.parametrize("position", [[0., 0., 0.], [1., 0., 0.]])
+def test_camera_bias_inside_or_on_sphere(camera, position):
+    spec = dict(camera["SOURCE"], space=dict(type="point", position=position),
+                angle=dict(type="isotropic", sphere_bias=dict(
+                    center=[0., 0., 0.], radius=1., fraction=.8)))
+    samples = pyalea.sample_source(spec, 4096, seed=73)
+    np.testing.assert_array_equal(samples["weight"], 1.)
+    np.testing.assert_allclose(samples["direction"].mean(axis=0), 0., atol=.04)
+
+
+@pytest.mark.parametrize("angle", [
+    dict(type="isotropic", sphere_bias=[]),
+    dict(type="isotropic", sphere_bias=dict(center=[5.5, 0.], radius=2., fraction=.8)),
+    dict(type="isotropic", sphere_bias=dict(center=[5.5, 0., math.nan], radius=2., fraction=.8)),
+    dict(type="isotropic", sphere_bias=dict(center=[5.5, 0., 0.], radius=0., fraction=.8)),
+    dict(type="isotropic", sphere_bias=dict(center=[5.5, 0., 0.], radius=math.inf, fraction=.8)),
+    dict(type="isotropic", sphere_bias=dict(center=[5.5, 0., 0.], radius=2.)),
+    dict(type="isotropic", sphere_bias=dict(center=[5.5, 0., 0.], radius=2., fraction=1.)),
+    dict(type="monodirectional", direction=[1., 0., 0.],
+         sphere_bias=dict(center=[5.5, 0., 0.], radius=2., fraction=.8)),
+])
+def test_camera_bias_rejects_invalid_angle(camera, angle):
+    with pytest.raises((TypeError, ValueError)):
+        pyalea.Source(dict(camera["SOURCE"], angle=angle))

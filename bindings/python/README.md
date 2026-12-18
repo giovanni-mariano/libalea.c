@@ -811,6 +811,26 @@ test. The photon detectors typically receive fewer than two hits each
 at this sample size. See the [benchmark](../../plan/d041b/README.md)
 for the longer run and the independent uncollided check.
 
+To bias an isotropic source, add
+[`sphere_bias`](../../docs/FIXED_SOURCE_WORKFLOW.md#biasing-an-isotropic-source-toward-a-sphere)
+to its angle dictionary. The camera example accepts `--bias-target assembly`
+or `--bias-target apertures` with `--bias-fraction` in [0, 1). The default
+fraction of zero preserves analogue sampling. The two targets favor
+different paths, so compare the efficiency for each signal separately.
+
+```sh
+python3 examples/python/camera_continuous.py /data/ace build/camera-biased \
+    --histories 1000000 --seed 9402 --jobs 2 \
+    --bias-target apertures --bias-fraction 0.1
+python3 tests/reference/compare_camera_bias.py \
+    build/camera-ce/report.json build/camera-biased/report.json
+```
+
+Use independent seeds and the same process count. A `time_gain` above
+one means the biased run had a smaller product of estimated variance
+and elapsed seconds. See the [camera study](../../plan/d041c/README.md)
+for the measured trade-offs and limits of short runs.
+
 Standalone primitives can be evaluated without creating a `System`:
 
 ```python

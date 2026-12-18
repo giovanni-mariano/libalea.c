@@ -28,6 +28,11 @@ HISTORY_LIMIT = (1 << 32) - 1
 SEED_LIMIT = (1 << 64) - 1
 SOURCE = dict(particle="neutron", energy=14.1, angle=dict(type="isotropic"),
               space=dict(type="torus", major_radius=3., minor_radius=1.))
+BIAS_TARGETS = {
+    # Circumscribe the panel and collimator boxes, with both disks inside.
+    "assembly": ((5.5, 0., 0.), math.sqrt(1.**2 + 1.2**2 + 1.5**2)),
+    "apertures": ((6.7, 0., 0.), .58),
+}
 VIEWS = (("upper", .45), ("lower", -.45))
 COMPONENTS = (("neutron", "all"), ("neutron", "uncollided"),
               ("neutron", "collided"), ("photon", "all"))
@@ -81,6 +86,21 @@ def camera_tallies():
     ]
 
 
+def camera_source(bias_fraction, bias_target):
+    bias_fraction = float(bias_fraction)
+    if not 0. <= bias_fraction < 1.:
+        raise ValueError("bias fraction must be in [0, 1)")
+    if bias_target not in BIAS_TARGETS:
+        raise ValueError("bias target must be assembly or apertures")
+    if bias_fraction == 0.:
+        return SOURCE
+    center, radius = BIAS_TARGETS[bias_target]
+    return dict(SOURCE, angle=dict(
+        type="isotropic", sphere_bias=dict(
+            center=list(center), radius=math.nextafter(radius, math.inf),
+            fraction=bias_fraction)))
+
+
 def history_chunks(histories, jobs):
     """Return contiguous (history_offset, count) pairs for a common seed."""
     if not 1 <= histories <= HISTORY_LIMIT:
@@ -93,12 +113,12 @@ def history_chunks(histories, jobs):
             for job in range(jobs)]
 
 
-def run_chunk(data_root, metadata, deck, seed, chunk):
+def run_chunk(data_root, metadata, deck, seed, chunk, *, source=SOURCE):
     from camera_ace import camera_xsdir
 
     offset, count = chunk
     config = dict(histories=count, seed=seed, history_offset=offset, coupled=True,
-                  source=SOURCE, tallies=camera_tallies())
+                  source=source, tallies=camera_tallies())
     system = pyalea.load_mcnp_string(deck)
     with camera_xsdir(data_root, metadata) as xsdir:
         result = pyalea.transport_run(system, xsdir, config)
@@ -145,20 +165,22 @@ def pool_rates(chunks, histories):
     return rates
 
 
-def solve(data_root, *, histories, seed, jobs):
+def solve(data_root, *, histories, seed, jobs, bias_fraction=0., bias_target="assembly"):
     start = perf_counter()
     chunks = history_chunks(histories, jobs)
     if not 0 <= seed <= SEED_LIMIT:
         raise ValueError(f"seed must be in 0..{SEED_LIMIT}")
+    source = camera_source(bias_fraction, bias_target)
     material_bytes = MATERIAL_FILE.read_bytes()
     metadata = json.loads(material_bytes)["metadata"]
     deck = camera_deck(metadata)
     if len(chunks) == 1:
-        results = [run_chunk(data_root, metadata, deck, seed, chunks[0])]
+        results = [run_chunk(data_root, metadata, deck, seed, chunks[0], source=source)]
     else:
         with ProcessPoolExecutor(max_workers=len(chunks),
                                  mp_context=multiprocessing.get_context("spawn")) as pool:
-            futures = [pool.submit(run_chunk, data_root, metadata, deck, seed, chunk)
+            futures = [pool.submit(run_chunk, data_root, metadata, deck, seed, chunk,
+                                   source=source)
                        for chunk in chunks]
             results = [future.result() for future in futures]
 
@@ -169,7 +191,7 @@ def solve(data_root, *, histories, seed, jobs):
                         data_root=str(data_root.resolve()), material_file=MATERIAL_FILE.name,
                         material_sha256=hashlib.sha256(material_bytes).hexdigest(),
                         material_metadata=metadata, mcnp_deck=deck,
-                        source=dict(SOURCE, emission_per_s=EMISSION), coupled=True,
+                        source=dict(source, emission_per_s=EMISSION), coupled=True,
                         tallies=camera_tallies(), seed=seed, jobs=len(chunks)),
         histories_requested=histories,
         histories_completed=sum(result["histories"] for result in results),
@@ -187,9 +209,14 @@ def main():
     parser.add_argument("--histories", type=int, default=1_000_000)
     parser.add_argument("--seed", type=int, default=9401)
     parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("--bias-fraction", type=float, default=0.,
+                        help="fraction sampled toward the target sphere, in [0, 1)")
+    parser.add_argument("--bias-target", choices=BIAS_TARGETS, default="assembly",
+                        help="target the camera assembly or just the detector apertures")
     args = parser.parse_args()
     try:
-        report = solve(args.data_root, histories=args.histories, seed=args.seed, jobs=args.jobs)
+        report = solve(args.data_root, histories=args.histories, seed=args.seed, jobs=args.jobs,
+                       bias_fraction=args.bias_fraction, bias_target=args.bias_target)
         report_text = json.dumps(report, indent=2, allow_nan=False)
         args.output.mkdir(parents=True, exist_ok=True)
         with (args.output / "rates.csv").open("w", newline="", encoding="utf-8") as stream:

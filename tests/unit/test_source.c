@@ -4,6 +4,7 @@
 
 #include "alea_test.h"
 #include "alea_source.h"
+#include <float.h>
 #include <math.h>
 #include <string.h>
 
@@ -512,6 +513,238 @@ TEST(cartesian_mesh_density_and_voxel_strength_have_distinct_measures) {
     values[0] = 1;
     x[0] = 2;
     ASSERT_EQ(alea_source_prepare(&spec, &source), ALEA_ERR_INVALID_ARG);
+}
+
+TEST(sphere_bias_applies_mixture_weights_to_both_branches) {
+    const alea_source_spec_t spec = {
+        .space = ALEA_SOURCE_POINT, .angle = ALEA_SOURCE_ISOTROPIC,
+        .energy = 14.1, .weight = 2
+    };
+    const double center[3] = {0, 0, 5};
+    const double fraction = 0.6, cosine = 0.6, p = 0.2;
+    alea_source_t* source = NULL;
+    alea_source_t* analogue = NULL;
+    ASSERT_EQ(alea_source_prepare_sphere_bias(&spec, center, 4, fraction,
+                                              &source), ALEA_OK);
+    ASSERT_EQ(alea_source_prepare(&spec, &analogue), ALEA_OK);
+    const uint32_t count = 50000;
+    uint32_t hits = 0, cone_draws = 0, isotropic_hits = 0;
+    double sum_weight = 0, sum_hit_weight = 0, cone_mu = 0;
+    double mean[3] = {0}, mean_square[3] = {0};
+    for (uint32_t i = 0; i < count; ++i) {
+        alea_transport_source_t draw, ordinary;
+        ASSERT_EQ(alea_source_sample(source, 51, i, &draw), ALEA_OK);
+        ASSERT_EQ(alea_source_sample(analogue, 51, i, &ordinary), ALEA_OK);
+        const double* direction = draw.particle.direction;
+        double weight = draw.particle.weight;
+        ASSERT(isfinite(weight));
+        ASSERT_NEAR(hypot(hypot(direction[0], direction[1]), direction[2]), 1.0, 1e-14);
+        int in_cone = direction[2] >= cosine;
+        int isotropic = memcmp(direction, ordinary.particle.direction,
+                               sizeof(draw.particle.direction)) == 0;
+        if (!isotropic) {
+            ASSERT(in_cone);
+            ++cone_draws;
+            cone_mu += direction[2];
+        }
+        hits += in_cone;
+        isotropic_hits += isotropic && in_cone;
+        double density = 1.0 - fraction + (in_cone ? fraction / p : 0.0);
+        ASSERT_NEAR(weight, spec.weight / density, 1e-14);
+        sum_weight += weight;
+        if (in_cone) sum_hit_weight += weight;
+        for (int j = 0; j < 3; ++j) {
+            mean[j] += weight*direction[j];
+            mean_square[j] += weight*direction[j]*direction[j];
+        }
+    }
+    ASSERT_NEAR((double)cone_draws/count, fraction, 0.012);
+    ASSERT_NEAR((double)isotropic_hits/count, (1.0 - fraction)*p, 0.008);
+    ASSERT_NEAR((double)hits/count, fraction + (1.0 - fraction)*p, 0.012);
+    ASSERT_NEAR(cone_mu/cone_draws, (1.0 + cosine)/2.0, 0.005);
+    ASSERT_NEAR(sum_weight/count, spec.weight, 0.03);
+    ASSERT_NEAR(sum_hit_weight/count, spec.weight*p, 0.012);
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_NEAR(mean[i]/count, 0, 0.025);
+        ASSERT_NEAR(mean_square[i]/count, spec.weight/3.0, 0.025);
+    }
+    alea_source_free(analogue);
+    alea_source_free(source);
+}
+
+TEST(sphere_bias_uses_sampled_position_and_replays_history_offsets) {
+    const double energies[] = {2.45, 14.1}, strengths[] = {1, 3};
+    const alea_source_spec_t spec = {
+        .particle = ALEA_NUC_PARTICLE_PHOTON,
+        .space = ALEA_SOURCE_BOX, .angle = ALEA_SOURCE_ISOTROPIC,
+        .lower = {0, -0.5, -0.5}, .upper = {4, 0.5, 0.5},
+        .energy_type = ALEA_SOURCE_ENERGY_LINES, .energy_values = energies,
+        .energy_weights = strengths, .energy_count = 2, .weight = 1.25, .time = 3
+    };
+    double center[3] = {0, 0, 0};
+    const double radius = 2.0, fraction = 0.75;
+    alea_source_t* analogue = NULL;
+    alea_source_t* zero = NULL;
+    alea_source_t* source = NULL;
+    ASSERT_EQ(alea_source_prepare(&spec, &analogue), ALEA_OK);
+    ASSERT_EQ(alea_source_prepare_sphere_bias(&spec, center, radius, 0, &zero),
+              ALEA_OK);
+    ASSERT_EQ(alea_source_prepare_sphere_bias(&spec, center, radius, fraction,
+                                              &source), ALEA_OK);
+    center[0] = 100.0;
+    alea_transport_source_t batch[256];
+    uint32_t offset = UINT32_MAX - 255;
+    ASSERT_EQ(alea_source_sample_batch(source, 54, offset, 256, batch), ALEA_OK);
+    ASSERT_EQ(alea_source_sample_batch(source, 54, offset, 257, batch),
+              ALEA_ERR_OVERFLOW);
+    int inside = 0, hits = 0, misses = 0;
+    for (uint32_t i = 0; i < 256; ++i) {
+        alea_transport_source_t ordinary, disabled, replay;
+        ASSERT_EQ(alea_source_sample(analogue, 54, offset + i, &ordinary), ALEA_OK);
+        ASSERT_EQ(alea_source_sample(zero, 54, offset + i, &disabled), ALEA_OK);
+        ASSERT_EQ(alea_source_sample(source, 54, offset + i, &replay), ALEA_OK);
+        ASSERT_EQ(memcmp(&ordinary, &disabled, sizeof(ordinary)), 0);
+        ASSERT_EQ(memcmp(&batch[i], &replay, sizeof(replay)), 0);
+        ASSERT_EQ(memcmp(ordinary.position, replay.position, sizeof(replay.position)), 0);
+        ASSERT_EQ(replay.particle.type, ordinary.particle.type);
+        ASSERT(replay.particle.energy == ordinary.particle.energy);
+        ASSERT(replay.particle.time == ordinary.particle.time);
+        const double* pos = replay.position;
+        const double* dir = replay.particle.direction;
+        double distance = sqrt(pos[0]*pos[0] + pos[1]*pos[1] + pos[2]*pos[2]);
+        if (distance <= radius) {
+            ASSERT_EQ(memcmp(&ordinary, &replay, sizeof(replay)), 0);
+            ++inside;
+        } else {
+            double ratio = radius/distance;
+            double cosine = sqrt(1.0 - ratio*ratio);
+            double p = (1.0 - cosine)/2.0;
+            double mu = -(pos[0]*dir[0] + pos[1]*dir[1] + pos[2]*dir[2])/distance;
+            int hit = mu >= cosine;
+            double density = 1.0 - fraction + (hit ? fraction/p : 0.0);
+            ASSERT_NEAR(replay.particle.weight, spec.weight/density, 1e-13);
+            hits += hit;
+            misses += !hit;
+        }
+    }
+    ASSERT(inside > 0 && hits > 0 && misses > 0);
+    alea_source_free(source);
+    alea_source_free(zero);
+    alea_source_free(analogue);
+}
+
+TEST(sphere_bias_is_inactive_on_the_surface) {
+    const alea_source_spec_t spec = {
+        .space = ALEA_SOURCE_POINT, .angle = ALEA_SOURCE_ISOTROPIC,
+        .position = {3, 4, 0}, .energy = 2, .weight = DBL_MAX
+    };
+    const double center[3] = {0, 0, 0};
+    alea_source_t* source = NULL;
+    alea_source_t* analogue = NULL;
+    ASSERT_EQ(alea_source_prepare_sphere_bias(&spec, center, 5, 0.9, &source),
+              ALEA_OK);
+    ASSERT_EQ(alea_source_prepare(&spec, &analogue), ALEA_OK);
+    for (uint32_t i = 0; i < 16; ++i) {
+        alea_transport_source_t draw, ordinary;
+        ASSERT_EQ(alea_source_sample(source, 71, i, &draw), ALEA_OK);
+        ASSERT_EQ(alea_source_sample(analogue, 71, i, &ordinary), ALEA_OK);
+        ASSERT_EQ(memcmp(&draw, &ordinary, sizeof(draw)), 0);
+    }
+    alea_source_free(analogue);
+    alea_source_free(source);
+}
+
+TEST(sphere_bias_resolves_cones_below_cosine_precision) {
+    const alea_source_spec_t spec = {
+        .space = ALEA_SOURCE_POINT, .angle = ALEA_SOURCE_ISOTROPIC,
+        .energy = 2, .weight = 1.5
+    };
+    const double center[3] = {0, 0, 1e12};
+    const double fraction = 0.8, p = 2.5e-25;
+    alea_source_t* source = NULL;
+    ASSERT_EQ(alea_source_prepare_sphere_bias(&spec, center, 1, fraction,
+                                              &source), ALEA_OK);
+    const uint32_t count = 12000;
+    uint32_t hits = 0;
+    double sum_radius2 = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        alea_transport_source_t draw;
+        ASSERT_EQ(alea_source_sample(source, 22, i, &draw), ALEA_OK);
+        const double* direction = draw.particle.direction;
+        ASSERT(isfinite(draw.particle.weight));
+        double transverse = hypot(direction[0], direction[1]) * 1e12;
+        if (direction[2] > 0 && transverse <= 1.0) {
+            ASSERT(transverse > 0.0);
+            ASSERT_NEAR(draw.particle.weight/(spec.weight*p/fraction), 1.0, 1e-14);
+            sum_radius2 += transverse*transverse;
+            ++hits;
+        } else {
+            ASSERT_NEAR(draw.particle.weight, spec.weight/(1.0 - fraction), 1e-14);
+        }
+    }
+    ASSERT_NEAR((double)hits/count, fraction, 0.02);
+    ASSERT_NEAR(sum_radius2/hits, 0.5, 0.02);
+    alea_source_free(source);
+}
+
+TEST(sphere_bias_rejects_invalid_parameters_and_unrepresentable_samples) {
+    alea_source_spec_t spec = {
+        .space = ALEA_SOURCE_POINT, .angle = ALEA_SOURCE_ISOTROPIC,
+        .energy = 2, .weight = 1
+    };
+    const double center[3] = {3, 0, 0};
+    alea_source_t* source = NULL;
+    ASSERT_EQ(alea_source_prepare_sphere_bias(NULL, center, 1, 0.5, &source),
+              ALEA_ERR_NULL_ARG);
+    ASSERT_EQ(alea_source_prepare_sphere_bias(&spec, NULL, 1, 0.5, &source),
+              ALEA_ERR_NULL_ARG);
+    ASSERT_EQ(alea_source_prepare_sphere_bias(&spec, center, 1, 0.5, NULL),
+              ALEA_ERR_NULL_ARG);
+    spec.angle = ALEA_SOURCE_MONODIRECTIONAL;
+    spec.direction[0] = 1;
+    ASSERT_EQ(alea_source_prepare_sphere_bias(&spec, center, 1, 0, &source),
+              ALEA_ERR_INVALID_ARG);
+    spec.angle = ALEA_SOURCE_ISOTROPIC;
+    ASSERT_EQ(alea_source_prepare_sphere_bias(&spec, (double[]){0, NAN, 0},
+                                              1, 0.5, &source), ALEA_ERR_INVALID_ARG);
+    ASSERT_EQ(alea_source_prepare_sphere_bias(&spec, (double[]){0, 0, INFINITY},
+                                              1, 0.5, &source), ALEA_ERR_INVALID_ARG);
+    const double invalid[] = {-1, 0, INFINITY, NAN};
+    for (size_t i = 0; i < sizeof(invalid)/sizeof(invalid[0]); ++i)
+        ASSERT_EQ(alea_source_prepare_sphere_bias(&spec, center, invalid[i],
+                                                  0.5, &source), ALEA_ERR_INVALID_ARG);
+    const double fractions[] = {-1, 1, INFINITY, NAN};
+    for (size_t i = 0; i < sizeof(fractions)/sizeof(fractions[0]); ++i)
+        ASSERT_EQ(alea_source_prepare_sphere_bias(&spec, center, 1,
+                                                  fractions[i], &source), ALEA_ERR_INVALID_ARG);
+    ASSERT_EQ(alea_source_prepare_sphere_bias(&spec, center, DBL_MIN, 0.5,
+                                              &source), ALEA_ERR_OVERFLOW);
+    ASSERT_EQ(alea_source_prepare_sphere_bias(&spec, (double[]){1, 1, 0}, 1e-20,
+                                              0.5, &source), ALEA_ERR_OVERFLOW);
+    spec.weight = DBL_MAX;
+    ASSERT_EQ(alea_source_prepare_sphere_bias(&spec, center, 1, 0.5, &source),
+              ALEA_ERR_OVERFLOW);
+    spec.weight = DBL_MIN;
+    ASSERT_EQ(alea_source_prepare_sphere_bias(&spec, center, 1e-50, 0.5, &source),
+              ALEA_ERR_OVERFLOW);
+    spec.weight = 1;
+    spec.position[0] = -DBL_MAX;
+    const double far_center[3] = {DBL_MAX, 0, 0};
+    ASSERT_EQ(alea_source_prepare_sphere_bias(&spec, far_center, 1, 0.5, &source),
+              ALEA_ERR_OVERFLOW);
+    ASSERT_EQ(source, NULL);
+    ASSERT_EQ(alea_source_prepare_sphere_bias(&spec, far_center, 1, 0, &source),
+              ALEA_OK);
+    alea_source_free(source);
+
+    spec.space = ALEA_SOURCE_BOX;
+    spec.lower[0] = spec.upper[0] = -DBL_MAX;
+    ASSERT_EQ(alea_source_prepare_sphere_bias(&spec, far_center, 1, 0.5, &source),
+              ALEA_OK);
+    alea_transport_source_t sample = {0}, unchanged = sample;
+    ASSERT_EQ(alea_source_sample(source, 1, 0, &sample), ALEA_ERR_OVERFLOW);
+    ASSERT_EQ(memcmp(&sample, &unchanged, sizeof(sample)), 0);
+    alea_source_free(source);
 }
 
 TEST_MAIN()

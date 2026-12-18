@@ -85,6 +85,17 @@ typedef struct {
  * An accepted source owns its description and may be reused across runs. */
 alea_error_t alea_source_prepare(const alea_source_spec_t* spec,
                                  alea_source_t** output);
+/** Prepare a physically isotropic source with optional angular importance
+ * sampling toward a sphere. The center and positive radius are finite in cm.
+ * Outside the sphere, fraction in [0, 1) selects a uniform solid-angle cone
+ * toward the sphere and the remaining probability selects isotropic emission.
+ * Both branches use the full mixture density to correct the particle weight.
+ * Fraction zero and positions inside or on the sphere use ordinary isotropic
+ * sampling. Unrepresentable cones or weights return ALEA_ERR_OVERFLOW during
+ * preparation for a point source or when sampling an extended source. */
+alea_error_t alea_source_prepare_sphere_bias(const alea_source_spec_t* spec,
+    const double center[3], double radius, double fraction,
+    alea_source_t** output);
 /** Build a weighted source mixture. On success the mixture takes ownership of
  * all distinct component handles; on failure the caller retains them.
  * Strengths are nonnegative physical rates or relative intensities, not

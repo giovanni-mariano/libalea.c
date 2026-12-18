@@ -117,6 +117,7 @@ static int tr_source_spec(PyObject* config, alea_source_spec_t* spec) {
     if (PyDict_GetItemString(config, "kind") ||
         PyDict_GetItemString(config, "position") ||
         PyDict_GetItemString(config, "direction") ||
+        PyDict_GetItemString(config, "sphere_bias") ||
         PyDict_GetItemString(config, "lower") ||
         PyDict_GetItemString(config, "upper")) {
         PyErr_SetString(PyExc_ValueError,
@@ -386,15 +387,47 @@ static int tr_mesh_arrays(PyObject* space, alea_source_spec_t* spec,
     return 0;
 }
 
+static int tr_sphere_bias(PyObject* bias, alea_source_angle_t angle,
+                          double center[3], double* radius, double* fraction) {
+    if (angle != ALEA_SOURCE_ISOTROPIC) {
+        PyErr_SetString(PyExc_ValueError, "sphere_bias requires an isotropic angle");
+        return -1;
+    }
+    if (!PyDict_Check(bias)) {
+        PyErr_SetString(PyExc_TypeError, "sphere_bias must be a dict");
+        return -1;
+    }
+    PyObject* point = PyDict_GetItemString(bias, "center");
+    if (!point || !PyDict_GetItemString(bias, "radius") ||
+        !PyDict_GetItemString(bias, "fraction")) {
+        PyErr_SetString(PyExc_ValueError, "sphere_bias requires center, radius and fraction");
+        return -1;
+    }
+    if (!PySequence_Check(point) || PyUnicode_Check(point) ||
+        PyBytes_Check(point) || PyByteArray_Check(point)) {
+        PyErr_SetString(PyExc_TypeError, "sphere_bias center must be a three-element sequence");
+        return -1;
+    }
+    if (tr_vec3(bias, "center", center, 1) < 0 ||
+        tr_number(bias, "radius", radius) < 0 ||
+        tr_number(bias, "fraction", fraction) < 0) return -1;
+    return 0;
+}
+
 static alea_source_t* tr_prepare_single_source(PyObject* config) {
     alea_source_spec_t spec;
     if (tr_source_spec(config, &spec) < 0) return NULL;
+    PyObject* angle = PyDict_GetItemString(config, "angle");
+    PyObject* bias = PyDict_GetItemString(angle, "sphere_bias");
+    int biased = bias != NULL;
+    double bias_center[3], bias_radius = 0.0, bias_fraction = 0.0;
+    if (biased && tr_sphere_bias(bias, spec.angle, bias_center,
+                                 &bias_radius, &bias_fraction) < 0) return NULL;
     double *values = NULL, *weights = NULL;
     double *angle_mu = NULL, *angle_pdf = NULL;
     double *r_edges = NULL, *z_edges = NULL, *emissivity = NULL;
     double *mesh_edges[3] = {NULL, NULL, NULL}, *mesh_values = NULL;
     if (spec.angle == ALEA_SOURCE_TABULATED_MU) {
-        PyObject* angle = PyDict_GetItemString(config, "angle");
         PyObject* raw_mu = PyDict_GetItemString(angle, "mu");
         PyObject* raw_pdf = PyDict_GetItemString(angle, "pdf");
         if (!raw_mu || !raw_pdf) {
@@ -497,7 +530,9 @@ static alea_source_t* tr_prepare_single_source(PyObject* config) {
         }
     }
     alea_source_t* source = NULL;
-    alea_error_t err = alea_source_prepare(&spec, &source);
+    alea_error_t err = biased
+        ? alea_source_prepare_sphere_bias(&spec, bias_center, bias_radius, bias_fraction, &source)
+        : alea_source_prepare(&spec, &source);
     PyMem_Free(values);
     PyMem_Free(weights);
     PyMem_Free(angle_mu);

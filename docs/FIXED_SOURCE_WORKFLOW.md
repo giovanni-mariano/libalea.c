@@ -158,6 +158,7 @@ Tabulated `pdf` is density per unit `mu = cos(theta)`, with uniform azimuth;
 origin toward each sampled position; `inward=True` reverses it. A sample
 exactly at the origin has undefined radial direction and fails. Lua uses the
 same field names in tables.
+
 For a uniform circular plasma around the z axis, use
 `space={"type": "torus", "major_radius": 3.0, "minor_radius": 1.0}`
 in Python. Both radii are in cm and the major radius must exceed the
@@ -337,3 +338,41 @@ plane boundaries, plus cell/mesh/terminal-universe and surface tallies and neutr
 probability-table sampling. Periodic boundaries require a distinct parallel
 plane partner at the root geometry level. Rotational periodic mappings and
 criticality eigenvalue calculations remain unsupported.
+
+## Biasing an isotropic source toward a sphere
+
+Use `sphere_bias` inside the isotropic angle definition to send more
+histories toward a region of interest. For example, the following source
+aims a quarter of its directions at a sphere enclosing the camera.
+
+```python
+source = pyalea.Source({
+    "particle": "neutron", "energy": 14.1,
+    "space": {"type": "torus", "major_radius": 3.0, "minor_radius": 1.0},
+    "angle": {"type": "isotropic", "sphere_bias": {
+        "center": [5.5, 0, 0], "radius": 2.17, "fraction": 0.25,
+    }},
+})
+```
+
+Lua uses the same fields. In C, pass an isotropic source specification,
+the sphere center and radius in cm, and the fraction to
+`alea_source_prepare_sphere_bias`. The sphere guides sampling only.
+It adds no geometry or detector response. Omitting the bias or specifying
+zero fraction preserves the analogue sequence.
+
+At each emission point outside the sphere, a fraction f of directions
+is sampled uniformly in the solid angle subtended by the sphere. The
+remaining fraction is isotropic. Use 0 ≤ f < 1 to leave every direction
+accessible, including paths that scatter into the detector from elsewhere.
+At distance d from a sphere of radius r, its fraction of the full solid
+angle is p = (1 − √(1 − (r/d)²))/2. A direction inside the cone receives
+weight w / (1 − f + f/p), even when it came from the isotropic branch.
+A direction outside receives w / (1 − f). On or inside the sphere the
+sampler keeps the original isotropic distribution and weight w.
+
+The source preview returns the corrected weights. Transport tallies
+already include them. Normalize by the number of source histories and
+apply the physical emission rate once. Large f can increase variance
+for detectors fed by off-axis scattering. Compare standard errors at
+equal runtime before choosing a bias.

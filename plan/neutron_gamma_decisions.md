@@ -3010,3 +3010,30 @@ differences to group collapse or scattering order. A common geometry
 library, shared evaluated data and the ability of continuous-energy
 particles to leave the group grid and produce accepted descendants
 limit what this comparison can establish.
+
+## D041c Keep source bias optional and measure efficiency by signal
+
+2026-12-18 · Phase 6 · Follows D041b
+
+Add [sphere targeting](../docs/FIXED_SOURCE_WORKFLOW.md#biasing-an-isotropic-source-toward-a-sphere)
+to isotropic sources in C, Python and Lua. Preserve the existing source
+specification layout and the analogue sequence when bias is omitted or
+zero. Build the target cone from each sampled emission point. Use a
+mixture with a strictly positive isotropic component, and correct the
+weight using the full mixture density on both branches. Directions
+outside the cone can still feed the camera after scattering. Positions
+inside or on the target sphere retain ordinary isotropic sampling.
+
+Check the weighted moments, the solid angle of a disk in vacuum, narrow
+cones, replay by history ID and the [coupled camera](d041c/README.md).
+Compare independent seeds at fixed worker count using the variance
+per history and the product of elapsed time and variance of the mean.
+
+The 10% aperture configuration improved direct neutron efficiency by
+about 26× per history and 10× per elapsed time in this benchmark.
+Targeting the full assembly at 25% reduced the variance of secondary
+scores per history, but histories cost more to transport. Neither
+configuration gave consistent runtime gains for secondaries. Keep
+analogue sampling as the default. Investigate detector-directed scoring
+at collisions next, with particular attention to the angular emission
+laws and attenuation on the path to the aperture.

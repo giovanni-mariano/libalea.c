@@ -5,6 +5,7 @@
 #include "alea_source.h"
 #include "../rng/alea_rng.h"
 #include "../rng/alea_rng_distribution.h"
+#include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,6 +35,9 @@ struct alea_source {
     double phi_min;
     double phi_span;
     double integrated_emissivity;
+    double bias_center[3];
+    double bias_radius;
+    double bias_fraction;
 };
 
 alea_error_t alea_source_mixture_prepare(alea_source_t* const* components,
@@ -98,20 +102,18 @@ static int normalize(double direction[3]) {
     return 1;
 }
 
-static int angle_frame(alea_source_t* source) {
-    double* n = source->spec.direction;
+static int angle_frame(const double n[3], double u[3], double v[3]) {
     double reference[3] = {0, 0, 1};
     if (fabs(n[2]) > 0.9) {
         reference[0] = 1; reference[2] = 0;
     }
-    source->angle_u[0] = reference[1]*n[2] - reference[2]*n[1];
-    source->angle_u[1] = reference[2]*n[0] - reference[0]*n[2];
-    source->angle_u[2] = reference[0]*n[1] - reference[1]*n[0];
-    if (!normalize(source->angle_u)) return 0;
-    const double* u = source->angle_u;
-    source->angle_v[0] = n[1]*u[2] - n[2]*u[1];
-    source->angle_v[1] = n[2]*u[0] - n[0]*u[2];
-    source->angle_v[2] = n[0]*u[1] - n[1]*u[0];
+    u[0] = reference[1]*n[2] - reference[2]*n[1];
+    u[1] = reference[2]*n[0] - reference[0]*n[2];
+    u[2] = reference[0]*n[1] - reference[1]*n[0];
+    if (!normalize(u)) return 0;
+    v[0] = n[1]*u[2] - n[2]*u[1];
+    v[1] = n[2]*u[0] - n[0]*u[2];
+    v[2] = n[0]*u[1] - n[1]*u[0];
     return 1;
 }
 
@@ -436,9 +438,87 @@ alea_error_t alea_source_prepare(const alea_source_spec_t* spec,
         spec->angle == ALEA_SOURCE_TABULATED_MU) {
         if (!normalize(source->spec.direction) ||
             (spec->angle != ALEA_SOURCE_MONODIRECTIONAL &&
-             !angle_frame(source))) {
+             !angle_frame(source->spec.direction, source->angle_u,
+                          source->angle_v))) {
             alea_source_free(source);
             return ALEA_ERR_INVALID_ARG;
+        }
+    }
+    *output = source;
+    return ALEA_OK;
+}
+
+typedef struct {
+    double axis[3];
+    double probability; /* zero at positions inside or on the sphere */
+    double inside_weight;
+    double outside_weight;
+} sphere_bias_cone_t;
+
+static alea_error_t sphere_bias_cone(const alea_source_t* source,
+    const double position[3], sphere_bias_cone_t* cone) {
+    double offset[3];
+    int dominant = 0;
+    for (int i = 0; i < 3; ++i) {
+        offset[i] = source->bias_center[i] - position[i];
+        if (!isfinite(offset[i])) return ALEA_ERR_OVERFLOW;
+        if (fabs(offset[i]) > fabs(offset[dominant])) dominant = i;
+    }
+    double scale = fmax(source->bias_radius, fabs(offset[dominant]));
+    for (int i = 0; i < 3; ++i) offset[i] /= scale;
+    double radius = source->bias_radius / scale;
+    double distance = sqrt(offset[0]*offset[0] + offset[1]*offset[1] +
+                           offset[2]*offset[2]);
+    cone->probability = 0.0;
+    if (distance <= radius) return ALEA_OK;
+
+    double sine = radius / distance;
+    double cosine = sqrt(((distance - radius) / distance) * (1.0 + sine));
+    /* Rationalize (1 - cos(theta)) / 2 to retain narrow solid angles. */
+    double p = sine * (sine / (2.0 * (1.0 + cosine)));
+    for (int i = 0; i < 3; ++i) cone->axis[i] = offset[i] / distance;
+    double transverse_axis = fmax(fabs(cone->axis[(dominant + 1) % 3]),
+                                  fabs(cone->axis[(dominant + 2) % 3]));
+    /* Reject cones whose transverse spread is lost when added to their axis. */
+    if (p < DBL_MIN || sine < 8.0 * DBL_EPSILON * transverse_axis)
+        return ALEA_ERR_OVERFLOW;
+
+    double fraction = source->bias_fraction;
+    double isotropic = 1.0 - fraction;
+    /* Scale the weight correction's numerator and denominator by p. */
+    cone->inside_weight = source->spec.weight * (p / (fraction + isotropic*p));
+    cone->outside_weight = source->spec.weight / isotropic;
+    if (cone->inside_weight <= 0.0 || !isfinite(cone->outside_weight))
+        return ALEA_ERR_OVERFLOW;
+    cone->probability = p;
+    return ALEA_OK;
+}
+
+alea_error_t alea_source_prepare_sphere_bias(const alea_source_spec_t* spec,
+    const double center[3], double radius, double fraction,
+    alea_source_t** output) {
+    if (!output) return ALEA_ERR_NULL_ARG;
+    *output = NULL;
+    if (!spec || !center) return ALEA_ERR_NULL_ARG;
+    if (spec->angle != ALEA_SOURCE_ISOTROPIC ||
+        !isfinite(radius) || radius <= 0.0 ||
+        !isfinite(fraction) || fraction < 0.0 || fraction >= 1.0)
+        return ALEA_ERR_INVALID_ARG;
+    for (int i = 0; i < 3; ++i)
+        if (!isfinite(center[i])) return ALEA_ERR_INVALID_ARG;
+
+    alea_source_t* source;
+    alea_error_t err = alea_source_prepare(spec, &source);
+    if (err != ALEA_OK) return err;
+    memcpy(source->bias_center, center, sizeof(source->bias_center));
+    source->bias_radius = radius;
+    source->bias_fraction = fraction;
+    if (fraction > 0.0 && spec->space == ALEA_SOURCE_POINT) {
+        sphere_bias_cone_t cone;
+        err = sphere_bias_cone(source, spec->position, &cone);
+        if (err != ALEA_OK) {
+            alea_source_free(source);
+            return err;
         }
     }
     *output = source;
@@ -478,6 +558,45 @@ alea_error_t alea_source_integrated_emissivity(const alea_source_t* source,
         source->spec.space != ALEA_SOURCE_CARTESIAN_MESH)
         return ALEA_ERR_INVALID_ARG;
     *output = source->integrated_emissivity;
+    return ALEA_OK;
+}
+
+static alea_error_t sample_sphere_bias(const alea_source_t* source,
+    alea_rng_event_t* event, double u, double phi,
+    alea_transport_source_t* sample) {
+    sphere_bias_cone_t cone;
+    alea_error_t err = sphere_bias_cone(source, sample->position, &cone);
+    if (err != ALEA_OK || cone.probability == 0.0) return err;
+
+    /* Refine the branch draw if the threshold falls inside its 53-bit bin. */
+    double threshold = source->bias_fraction;
+    double draw;
+    do {
+        if (alea_rng_event_next_uniform(event, &draw) != 0)
+            return ALEA_ERR_INVALID_STATE;
+        threshold = (threshold - draw) * 0x1p53;
+    } while (threshold > 0.0 && threshold < 1.0);
+
+    double* direction = sample->particle.direction;
+    if (threshold >= 1.0) {
+        double frame_u[3], frame_v[3];
+        if (!angle_frame(cone.axis, frame_u, frame_v)) return ALEA_ERR_INVALID_STATE;
+        double width = 2.0 * cone.probability;
+        double delta = width * u;
+        double mu = 1.0 - delta;
+        double transverse = sqrt(width * (2.0 - delta)) * sqrt(u);
+        double x = transverse*cos(phi), y = transverse*sin(phi);
+        for (int i = 0; i < 3; ++i)
+            direction[i] = mu*cone.axis[i] + (x*frame_u[i] + y*frame_v[i]);
+        sample->particle.weight = cone.inside_weight;
+    } else {
+        /* The unit-vector chord is 2*sin(theta/2), even when cos(theta) rounds
+         * to one. The isotropic branch also receives the cone weight on a hit. */
+        double chord[3];
+        for (int i = 0; i < 3; ++i) chord[i] = direction[i] - cone.axis[i];
+        sample->particle.weight = length3(chord) <= 2.0*sqrt(cone.probability) ?
+            cone.inside_weight : cone.outside_weight;
+    }
     return ALEA_OK;
 }
 
@@ -677,6 +796,11 @@ static alea_error_t source_sample_inner(const alea_source_t* source,
             sample.particle.direction[0] = transverse*cos(phi);
             sample.particle.direction[1] = transverse*sin(phi);
             sample.particle.direction[2] = mu;
+            if (source->bias_fraction > 0.0) {
+                alea_error_t err = sample_sphere_bias(source, &event, u, phi,
+                                                     &sample);
+                if (err != ALEA_OK) return err;
+            }
         } else {
             for (int i = 0; i < 3; ++i)
                 sample.particle.direction[i] = mu*spec->direction[i] +

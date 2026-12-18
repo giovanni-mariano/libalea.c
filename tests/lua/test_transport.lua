@@ -39,6 +39,119 @@ for i = 1, 4 do
     assert(math.abs(d[1]*d[1] + d[2]*d[2] + d[3]*d[3] - 1) < 1e-12)
 end
 
+do
+    local function biased_source()
+        return {
+            space = {type = "box", lower = {0, -2, -1}, upper = {3, 2, 1}},
+            angle = {type = "isotropic", sphere_bias = {
+                center = {5.5, 0, 0}, radius = 2.17, fraction = 0.8,
+            }},
+            energy = {type = "lines", values = {2.45, 14.1}, weights = {1, 3}},
+            time = 0.5, weight = 2.5,
+        }
+    end
+
+    local function assert_same_sample(a, i, b, j)
+        for _, field in ipairs({"position", "direction"}) do
+            for k = 1, 3 do assert(a[field][i][k] == b[field][j][k]) end
+        end
+        for _, field in ipairs({"energy", "time", "weight", "particle", "history_id"}) do
+            assert(a[field][i] == b[field][j])
+        end
+    end
+
+    local spec = biased_source()
+    local bias = spec.angle.sphere_bias
+    local samples = alea.sample_source(alea.source_prepare(spec), 4096, 73, 1000)
+    local replay = alea.sample_source(spec, 12, 73, 1008)
+    for i = 1, 12 do assert_same_sample(samples, i + 8, replay, i) end
+
+    local near = {hits = 0, expected = 0, variance = 0}
+    local far = {hits = 0, expected = 0, variance = 0}
+    local cone_coordinate = 0
+    for i, point in ipairs(samples.position) do
+        local dx, dy, dz = bias.center[1] - point[1], -point[2], -point[3]
+        local distance = math.sqrt(dx*dx + dy*dy + dz*dz)
+        local cutoff = math.sqrt(1 - (bias.radius / distance)^2)
+        local p = (1 - cutoff) / 2
+        local d = samples.direction[i]
+        assert(math.abs(d[1]^2 + d[2]^2 + d[3]^2 - 1) < 1e-12)
+        local mu = (dx*d[1] + dy*d[2] + dz*d[3]) / distance
+        local density_ratio = 1 - bias.fraction
+        local hit_probability = bias.fraction + density_ratio * p
+        local group = point[1] > 1.5 and near or far
+        group.expected = group.expected + hit_probability
+        group.variance = group.variance + hit_probability * (1 - hit_probability)
+        if mu >= cutoff then
+            density_ratio = density_ratio + bias.fraction / p
+            group.hits = group.hits + 1
+            cone_coordinate = cone_coordinate + (mu - cutoff) / (1 - cutoff)
+        end
+        assert(math.abs(samples.weight[i] - spec.weight / density_ratio) < 1e-12)
+    end
+    for _, group in ipairs({near, far}) do
+        assert(math.abs(group.hits - group.expected) < 6 * math.sqrt(group.variance))
+    end
+    assert(math.abs(cone_coordinate / (near.hits + far.hits) - 0.5) < 0.025)
+
+    bias.fraction = 0
+    local zero = alea.sample_source(alea.source_prepare(spec), 32, 73, 1000)
+    spec.angle.sphere_bias = nil
+    local analogue = alea.sample_source(spec, 32, 73, 1000)
+    for i = 1, 32 do assert_same_sample(zero, i, analogue, i) end
+
+    spec = biased_source()
+    for _, position in ipairs({{5.5, 0, 0}, {5.5, 2.17, 0}}) do
+        spec.space = {type = "point", position = position}
+        local fallback = alea.sample_source(spec, 512, 73)
+        assert(fallback.history_id[1] == 0)
+        local sum = {0, 0, 0}
+        for i, d in ipairs(fallback.direction) do
+            assert(fallback.weight[i] == spec.weight)
+            for k = 1, 3 do sum[k] = sum[k] + d[k] end
+        end
+        for k = 1, 3 do assert(math.abs(sum[k] / 512) < 0.12) end
+    end
+
+    spec.space = {type = "point", position = {0, 0, 0}}
+    local launched = alea.sample_source(spec, 16, 73, 1000)
+    local total_weight = 0
+    for _, weight in ipairs(launched.weight) do total_weight = total_weight + weight end
+    local result = alea.transport_run(system, xsdir, {
+        histories = 16, seed = 73, history_offset = 1000, source = spec,
+        tallies = {{score = "track_length"}},
+    })
+    assert(result.leaked == 16)
+    assert(math.abs(result.tallies[1].sum[1] - 2 * total_weight) < 1e-10)
+
+    for _, value in ipairs({false, 0, "invalid"}) do
+        spec = biased_source()
+        spec.angle.sphere_bias = value
+        assert(not pcall(alea.source_prepare, spec))
+    end
+    for _, invalid in ipairs({
+        {"center"}, {"center", false}, {"center", {5.5, 0}},
+        {"center", {5.5, 0, 0, 0}}, {"center", {5.5, false, 0}},
+        {"center", {5.5, 0/0, 0}}, {"center", {5.5, 0, -math.huge}},
+        {"radius"}, {"radius", false}, {"radius", 0}, {"radius", -1},
+        {"radius", 0/0}, {"radius", math.huge},
+        {"fraction"}, {"fraction", false}, {"fraction", -0.1},
+        {"fraction", 1}, {"fraction", 1.1}, {"fraction", 0/0},
+        {"fraction", math.huge},
+    }) do
+        spec = biased_source()
+        spec.angle.sphere_bias[invalid[1]] = invalid[2]
+        assert(not pcall(alea.source_prepare, spec), "invalid sphere_bias " .. invalid[1])
+    end
+    spec = biased_source()
+    spec.angle.type = "monodirectional"
+    spec.angle.direction = {1, 0, 0}
+    assert(not pcall(alea.source_prepare, spec))
+    spec.sphere_bias = spec.angle.sphere_bias
+    spec.angle.sphere_bias = nil
+    assert(not pcall(alea.source_prepare, spec))
+end
+
 local lines = alea.source_prepare({
     space = {type = "point", position = {0, 0, 0}},
     angle = {type = "isotropic"},

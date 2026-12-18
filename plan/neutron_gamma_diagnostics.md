@@ -369,7 +369,12 @@ Use common group data to isolate transport error. Then proceed in this order.
     collided neutron and photon rates with the D039d chord sets.
     A separate source-to-disk integral checks the uncollided signal.
 
-Next, reduce the variance of the rare secondary scores and verify the
-estimator against the analogue calculation. Compare energy-resolved
+33. D041c adds optional [directional source bias](d041c/README.md)
+    while preserving the isotropic physical source. Targeting the
+    apertures improved direct neutron efficiency. Neither tested setup
+    gave consistent gains per second for secondary signals.
+
+Next, assess a detector-directed estimator at collisions for the rare
+secondary scores and verify it against analogue transport. Compare energy-resolved
 responses and isolate spatial, angular and energy discretization errors
 before moving to full-machine geometry and E-lite.
