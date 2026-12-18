@@ -633,11 +633,28 @@ All lengths are in cm. Neutron groups precede photon groups.
 | `angular_orders` | Optional dictionary of separate Legendre orders. All three keys `neutron`, `photon` and `prompt` are required. If `order` is also supplied, it must equal their maximum. |
 | `materials` | List of macroscopic coefficient dictionaries, in 1/cm |
 | `cell_material` | One zero-based index into that list per cell in internal cell order, −1 for vacuum |
-| `meshes` | Optional list in cell order. Each entry is `None` or a dictionary with `kind`, increasing `cuts` and optional `center`. Kinds are `x`, `y`, `z`, `sphere` and `cylinder_z`. Regions follow cell order then increasing mesh coordinate. |
+| `meshes` | Optional list in cell order. Use `None`, a one-dimensional mesh (`x`, `y`, `z`, `sphere` or `cylinder_z` with increasing `cuts` and optional `center`), or a refinement box. |
 | `options` | Sampling sphere `radius`, optional `center`, `ray_count`, `seed`, `max_iterations`, `tolerance` and optional `solver` |
 | `focus` | Optional sampling sphere with `center`, `radius` and a chord `fraction` strictly between 0 and 1 |
 | `detectors` | List of aperture and response dictionaries |
 | `source` | Isotropic emission density [R,G] in particles/(cm³ s) for forward and combined modes |
+
+Regions follow cell order, then increasing mesh coordinate. To refine
+part of one cell, use a box entry in `meshes`.
+
+```python
+box = dict(kind="box", lo=[-1, -1, -1], hi=[1, 1, 1],
+           cuts=[[0], [], [-0.5, 0.5]], remainder=True)
+```
+
+Coordinates are global in cm. Each axis includes its lower bound and
+excludes its upper bound. Cuts must increase strictly inside the bounds.
+The example gives six bins clipped to the cell, with z varying fastest,
+then y, then x. A seventh region combines all material in that cell
+outside the box. With `remainder=False` (the default), the box must
+cover the cell. Every region must receive some chord length. Size source
+and detector arrays for the new region count and use clipped physical
+volumes for active source regions. See the [camera refinement study](../../plan/d041f/README.md).
 
 Each Legendre order is an integer from 0 to 32. For example,
 `angular_orders=dict(neutron=9, photon=4, prompt=0)` takes 10 neutron

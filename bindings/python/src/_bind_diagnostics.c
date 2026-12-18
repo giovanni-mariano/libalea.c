@@ -263,17 +263,63 @@ done:
     return status;
 }
 
-static int diag_mesh(PyObject* item, PyObject* keep, alea_mg_source_mesh_t* mesh) {
+static int diag_refinement_box(PyObject* fields, PyObject* keep, alea_mg_refinement_box_t* box) {
+    bool remainder = false;
+    if (diag_vector(fields, "lo", true, box->lo) < 0 ||
+        diag_vector(fields, "hi", true, box->hi) < 0 ||
+        diag_flag(fields, "remainder", &remainder) < 0)
+        return -1;
+    box->remainder = remainder;
+
+    /* All-zero bounds can otherwise turn an explicit box into the native
+     * inactive sentinel. The constructor checks the other bounds and cuts. */
+    if (box->lo[0] == 0 && box->lo[1] == 0 && box->lo[2] == 0 &&
+        box->hi[0] == 0 && box->hi[1] == 0 && box->hi[2] == 0) {
+        PyErr_SetString(PyExc_ValueError, "box bounds cannot all be zero");
+        return -1;
+    }
+
+    PyObject* cuts = diag_sequence(diag_field(fields, "cuts", true), "box cuts");
+    if (!cuts) return -1;
+    int status = -1;
+    if (PyTuple_GET_SIZE(cuts) != 3) {
+        PyErr_SetString(PyExc_ValueError, "box cuts must contain one entry per axis");
+        goto done;
+    }
+    static const char* const axes[] = {"box x cuts", "box y cuts", "box z cuts"};
+    for (size_t axis = 0; axis < 3; ++axis) {
+        PyArrayObject* array = diag_array(PyTuple_GET_ITEM(cuts, (Py_ssize_t)axis),
+            axes[axis], 1, (size_t[]){SIZE_MAX});
+        if (!array) goto done;
+        const int kept = PyList_Append(keep, (PyObject*)array);
+        if (kept == 0) {
+            box->cuts[axis] = PyArray_DATA(array);
+            box->cut_count[axis] = (size_t)PyArray_DIM(array, 0);
+        }
+        Py_DECREF(array);
+        if (kept < 0) goto done;
+    }
+    status = 0;
+done:
+    Py_DECREF(cuts);
+    return status;
+}
+
+/* A successful box parse returns 1. Legacy meshes and None return 0. */
+static int diag_mesh(PyObject* item, PyObject* keep, alea_mg_source_mesh_t* mesh,
+    alea_mg_refinement_box_t* box) {
     if (item == Py_None) return 0;
     PyObject* fields = diag_dict(item, "mesh");
     if (!fields) return -1;
-    static const char* const kinds[] = {"x", "y", "z", "sphere", "cylinder_z"};
+    static const char* const kinds[] = {"x", "y", "z", "sphere", "cylinder_z", "box"};
     static const alea_mg_mesh_kind_t values[] = {
         ALEA_MG_MESH_X, ALEA_MG_MESH_Y, ALEA_MG_MESH_Z, ALEA_MG_MESH_SPHERE, ALEA_MG_MESH_CYLINDER_Z
     };
     const int kind = diag_name(diag_field(fields, "kind", true), "mesh kind", kinds, sizeof(kinds)/sizeof(*kinds));
     int status = -1;
-    if (kind >= 0 && diag_vector(fields, "center", false, mesh->center) == 0 &&
+    if (kind == (int)(sizeof(values)/sizeof(*values))) {
+        if (diag_refinement_box(fields, keep, box) == 0) status = 1;
+    } else if (kind >= 0 && diag_vector(fields, "center", false, mesh->center) == 0 &&
         diag_values(fields, "cuts", true, 1, (size_t[]){SIZE_MAX}, keep, &mesh->cuts, &mesh->cut_count) == 0) {
         mesh->kind = values[kind];
         status = 0;
@@ -287,6 +333,7 @@ static alea_mg_coupled_t* diag_model(PyObject* config, size_t cells, size_t n, s
     PyObject *materials = NULL, *map = NULL, *meshes = NULL, *keep = NULL;
     alea_mg_coupled_material_t* blocks = NULL;
     alea_mg_source_mesh_t* mesh_data = NULL;
+    alea_mg_refinement_box_t* box_data = NULL;
     size_t* cell_material = NULL;
     alea_mg_coupled_t* model = NULL;
 
@@ -335,17 +382,27 @@ static alea_mg_coupled_t* diag_model(PyObject* config, size_t cells, size_t n, s
             goto done;
         }
         cell_material[i] = value == -1 ? SIZE_MAX : (size_t)value;
-        if (meshes && diag_mesh(PyTuple_GET_ITEM(meshes, (Py_ssize_t)i), keep, &mesh_data[i]) < 0) goto done;
+        if (meshes) {
+            alea_mg_refinement_box_t box = {0};
+            const int parsed = diag_mesh(PyTuple_GET_ITEM(meshes, (Py_ssize_t)i), keep, &mesh_data[i], &box);
+            if (parsed < 0) goto done;
+            if (parsed) {
+                if (!box_data) box_data = diag_alloc(cells, sizeof(*box_data));
+                if (!box_data) goto done;
+                box_data[i] = box;
+            }
+        }
     }
     for (Py_ssize_t i = 0; i < material_count; ++i)
         if (diag_material(PyTuple_GET_ITEM(materials, i), n, p, angular, keep, &blocks[i]) < 0) goto done;
     const alea_error_t status = alea_mg_coupled_create_configured(n, p, angular, blocks,
-        (size_t)material_count, cell_material, mesh_data, NULL, cells, &model);
+        (size_t)material_count, cell_material, mesh_data, box_data, cells, &model);
     if (status != ALEA_OK) diag_error("invalid coupled model", status);
 done:
     PyMem_Free(cell_material);
     PyMem_Free(blocks);
     PyMem_Free(mesh_data);
+    PyMem_Free(box_data);
     Py_XDECREF(keep);
     Py_XDECREF(meshes);
     Py_XDECREF(map);

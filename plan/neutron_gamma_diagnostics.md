@@ -385,7 +385,12 @@ Use common group data to isolate transport error. Then proceed in this order.
     sampling errors from paired changes in scattering order. The
     largest initial discrepancy did not persist in the repeat.
 
-Next, refine the spatial regions at fixed group structure and angular
-order using matched chord sets. Then isolate energy discretization
-and the remaining angular approximations before full-machine geometry
-and E-lite.
+36. D041f tests [spatial refinement](d041f/README.md) with the same
+    chords across four meshes. All baseline rates replayed. Each
+    refined mesh failed to converge on seed 9408 at 32,768 chords.
+    The Python binding now accepts D026c boxes.
+
+Next, investigate the sensitivity of the iteration to chord sampling
+on refined meshes. Require a complete matched sweep before estimating
+spatial shifts and proceeding to energy discretization, the remaining
+angular approximations and full-machine geometry.

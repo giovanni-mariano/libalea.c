@@ -3088,3 +3088,33 @@ lower 10–14 MeV neutron band, fell from 2.00 to 0.40 combined standard
 errors in an independent 20-million-history Monte Carlo repeat. Keep
 both seeds. This result gives no basis to retune the group model.
 Check spatial refinement at fixed groups and angular order next.
+
+## D041f Check spatial refinement on identical chords
+
+2026-12-18 · Phase 6 · Follows D041e
+
+Expose D026c refinement boxes through the Python mesh list. Preserve
+CSG cell order and the native x, y, z ordering within a box. Keep the
+original mesh for plasma and vacuum. For the metal, test bisection in
+z, in x along the bores, and along both axes. The x-only mesh gives
+the same number of regions as the z-only mesh. Leave y unchanged.
+
+Use Compact with the D041e groups, P9 neutrons, P4 photons and P0
+prompt production. Reuse 32,768 chords for each of seeds 9401–9408
+across meshes. Verify the base against D039d and keep the direct
+neutron signal separate. Retain both Monte Carlo references.
+
+In the [spatial sweep](d041f/README.md), all eight base solves
+converged. All three refinements reached the iteration cap on seed
+9408. Withhold the eight-set shifts and their errors. Publish each
+attempt and its channel rates, leaving failed scores blank. The
+largest individual change was +7.78% in lower-view collided neutrons
+at 14–14.2 MeV. It cannot be interpreted as a systematic mesh bias.
+
+Keep the separate 65,536-chord check on seed 9408 out of the
+32,768-chord statistics. Both 147-region meshes converged with the
+larger sample, but the 291-region mesh again failed. The failures
+occurred at exactly 500 iterations, before the photon stage. Record
+neutron residuals per iteration and chord coverage per region next.
+Check stability across
+seeds before choosing a working spatial mesh or varying the energy grid.
