@@ -794,6 +794,23 @@ For continuous-energy Monte Carlo detectors, see the
 for `pyalea.transport_run`. The tally accepts virtual apertures or an
 existing physical boundary and supports angle and energy bins.
 
+From a repository checkout, the [continuous-energy camera](../../examples/python/camera_continuous.py)
+uses the same two views and material compositions as the multigroup
+camera. Supply a directory containing `Lib80x/xsdir` and
+`eprdata14/eprdata14/xsdir` with their ASCII ACE files.
+
+```sh
+python3 examples/python/camera_continuous.py /data/ace build/camera-ce \
+    --histories 1000000 --seed 9401 --jobs 2
+python3 tests/reference/compare_camera.py build/camera-ce/rates.csv
+```
+
+Each process loads its own nuclear data. Changing the process count
+partitions the same source histories. One million histories is a smoke
+test. The photon detectors typically receive fewer than two hits each
+at this sample size. See the [benchmark](../../plan/d041b/README.md)
+for the longer run and the independent uncollided check.
+
 Standalone primitives can be evaluated without creating a `System`:
 
 ```python

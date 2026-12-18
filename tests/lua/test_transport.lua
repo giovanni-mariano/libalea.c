@@ -187,6 +187,33 @@ for _, space in ipairs({
     end
 end
 
+local torus = alea.source_prepare({
+    space = {type = "torus", major_radius = 3, minor_radius = 1},
+    angle = {type = "isotropic"}, energy = 14.1,
+})
+local torus_points = alea.sample_source(torus, 64, 13).position
+assert(#torus_points == 64)
+for _, point in ipairs(torus_points) do
+    local radius = math.sqrt(point[1]^2 + point[2]^2)
+    assert((radius - 3)^2 + point[3]^2 <= 1 + 1e-12)
+end
+for _, space in ipairs({
+    {type = "torus", minor_radius = 1},
+    {type = "torus", major_radius = 3},
+    {type = "torus", major_radius = "invalid", minor_radius = 1},
+    {type = "torus", major_radius = 3, minor_radius = false},
+    {type = "torus", major_radius = 3, minor_radius = 0},
+    {type = "torus", major_radius = 3, minor_radius = -1},
+    {type = "torus", major_radius = 1, minor_radius = 1},
+    {type = "torus", major_radius = 1, minor_radius = 3},
+    {type = "torus", major_radius = math.huge, minor_radius = 1},
+    {type = "torus", major_radius = 3, minor_radius = 0/0},
+}) do
+    assert(not pcall(alea.source_prepare, {
+        space = space, angle = {type = "isotropic"}, energy = 14.1,
+    }))
+end
+
 for _, particle in ipairs({"neutron", "photon"}) do
     local config = {
         histories = 4, seed = 7,

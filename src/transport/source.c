@@ -122,7 +122,7 @@ alea_error_t alea_source_prepare(const alea_source_spec_t* spec,
     if ((spec->particle != ALEA_NUC_PARTICLE_NEUTRON &&
          spec->particle != ALEA_NUC_PARTICLE_PHOTON) ||
         (spec->space < ALEA_SOURCE_POINT ||
-         spec->space > ALEA_SOURCE_CARTESIAN_MESH) ||
+         spec->space > ALEA_SOURCE_TORUS) ||
         (spec->angle < ALEA_SOURCE_MONODIRECTIONAL ||
          spec->angle > ALEA_SOURCE_RADIAL) ||
         (spec->energy_type < ALEA_SOURCE_ENERGY_MONO ||
@@ -168,6 +168,10 @@ alea_error_t alea_source_prepare(const alea_source_spec_t* spec,
             spec->outer_radius <= spec->inner_radius ||
             spec->outer_radius > 1e100) return ALEA_ERR_INVALID_ARG;
     }
+    if (spec->space == ALEA_SOURCE_TORUS &&
+        (!isfinite(spec->inner_radius) || !isfinite(spec->outer_radius) ||
+         spec->inner_radius <= 0.0 || spec->outer_radius <= spec->inner_radius))
+        return ALEA_ERR_INVALID_ARG;
     if (spec->space == ALEA_SOURCE_TOKAMAK_RZ) {
         if (!spec->r_edges || !spec->z_edges || !spec->rz_emissivity ||
             spec->r_edge_count < 2 || spec->z_edge_count < 2 ||
@@ -570,6 +574,39 @@ static alea_error_t source_sample_inner(const alea_source_t* source,
             sample.position[axis] = lower + u*(upper - lower);
             if (!isfinite(sample.position[axis])) return ALEA_ERR_OVERFLOW;
         }
+    } else if (spec->space == ALEA_SOURCE_TORUS) {
+        alea_rng_event_t event;
+        if (alea_rng_event_init(&event, ALEA_RNG_PHILOX4X32_10, seed,
+            ALEA_RNG_DOMAIN_TRANSPORT_SOURCE_POSITION, history_id, 0) != 0)
+            return ALEA_ERR_INVALID_STATE;
+        double minor = spec->inner_radius, major = spec->outer_radius;
+        double ratio = minor / major;
+        double radial, vertical;
+        for (;;) {
+            double u_r, u_z, accept;
+            if (alea_rng_event_next_uniform(&event, &u_r) != 0 ||
+                alea_rng_event_next_uniform(&event, &u_z) != 0)
+                return ALEA_ERR_INVALID_STATE;
+            radial = 2*u_r - 1;
+            vertical = 2*u_z - 1;
+            if (radial*radial + vertical*vertical > 1.0) continue;
+            if (alea_rng_event_next_uniform(&event, &accept) != 0)
+                return ALEA_ERR_INVALID_STATE;
+            /* The cylindrical volume element weights the disk proposal by R.
+             * Divide both R and its maximum by the major radius. */
+            if (accept*(1 + ratio) < 1 + ratio*radial) break;
+        }
+        double u_phi;
+        if (alea_rng_event_next_uniform(&event, &u_phi) != 0)
+            return ALEA_ERR_INVALID_STATE;
+        double phi = 6.2831853071795864769*u_phi;
+        double cos_phi = cos(phi), sin_phi = sin(phi);
+        double offset = minor*radial;
+        sample.position[0] = major*cos_phi + offset*cos_phi;
+        sample.position[1] = major*sin_phi + offset*sin_phi;
+        sample.position[2] = minor*vertical;
+        if (!isfinite(sample.position[0]) || !isfinite(sample.position[1]))
+            return ALEA_ERR_OVERFLOW;
     } else {
         double u[3] = {0};
         int draws = spec->space == ALEA_SOURCE_LINE ? 1 : 3;

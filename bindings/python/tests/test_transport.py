@@ -404,6 +404,44 @@ def test_analytic_spatial_source_preview(space):
         assert np.all((points[:, 2] >= 0) & (points[:, 2] <= 2))
 
 
+def test_torus_source_preview_samples_uniform_volume():
+    major, minor = 3.0, 1.0
+    source = pyalea.Source({
+        "space": {"type": "torus", "major_radius": major, "minor_radius": minor},
+        "angle": {"type": "isotropic"}, "energy": 14.1,
+    })
+    samples = pyalea.sample_source(source, 20000, 73)
+    x, y, z = samples["position"].T
+    radial = np.hypot(x, y)
+    assert np.all(np.hypot(radial - major, z) <= minor + 1e-12)
+    assert radial.mean() == pytest.approx(major + minor**2 / (4 * major), abs=0.015)
+    assert np.mean(z**2) == pytest.approx(minor**2 / 4, abs=0.01)
+    np.testing.assert_allclose(np.mean([x, y], axis=1), 0, atol=0.05)
+    replay = pyalea.sample_source(source, 4, 73, 123)
+    for field in ("position", "direction"):
+        np.testing.assert_array_equal(replay[field], samples[field][123:127])
+
+
+@pytest.mark.parametrize("major, minor", [
+    (3, 0), (3, -1), (1, 1), (1, 2), (0, 1),
+    (np.inf, 1), (np.nan, 1), (3, np.inf), (3, np.nan),
+])
+def test_torus_source_rejects_invalid_radii(major, minor):
+    with pytest.raises(ValueError, match="invalid source"):
+        pyalea.Source({
+            "space": {"type": "torus", "major_radius": major, "minor_radius": minor},
+            "angle": {"type": "isotropic"}, "energy": 14.1,
+        })
+
+
+@pytest.mark.parametrize("key", ["major_radius", "minor_radius"])
+def test_torus_source_requires_both_radii(key):
+    space = {"type": "torus", "major_radius": 3.0, "minor_radius": 1.0}
+    del space[key]
+    with pytest.raises(ValueError, match=key):
+        pyalea.Source({"space": space, "angle": {"type": "isotropic"}, "energy": 14.1})
+
+
 def test_discrete_energy_lines_preview():
     source = pyalea.Source({
         "space": {"type": "point", "position": [0, 0, 0]},

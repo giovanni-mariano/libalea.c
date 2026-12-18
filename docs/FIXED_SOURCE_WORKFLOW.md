@@ -129,7 +129,7 @@ local samples = alea.sample_source(source, 1000, 1)
 Pass `source` as the value of `config["source"]` in Python or
 `config.source` in Lua. A source description dictionary/table may also be
 passed directly. The current prepared source supports point, line, uniform box,
-spherical-volume, cylindrical-volume, tokamak RZ, and Cartesian-mesh space;
+spherical-volume, cylindrical-volume, circular torus, tokamak RZ, and Cartesian-mesh space;
 monodirectional, isotropic, cone, cosine-hemisphere, tabulated-polar, or radial
 angle; constant energy, time and weight; and neutron or photon identity. A line
 uses `start` and `end`. A sphere uses `center`, `outer_radius`, and optional
@@ -158,6 +158,15 @@ Tabulated `pdf` is density per unit `mu = cos(theta)`, with uniform azimuth;
 origin toward each sampled position; `inward=True` reverses it. A sample
 exactly at the origin has undefined radial direction and fails. Lua uses the
 same field names in tables.
+For a uniform circular plasma around the z axis, use
+`space={"type": "torus", "major_radius": 3.0, "minor_radius": 1.0}`
+in Python. Both radii are in cm and the major radius must exceed the
+positive minor radius. The center is the origin. Sampling includes the
+cylindrical volume factor R, so the outside half of the torus emits more
+histories than the inside half. The corresponding C specification uses
+`ALEA_SOURCE_TORUS`, `outer_radius` for the major radius and
+`inner_radius` for the minor radius.
+
 For an axisymmetric plasma, `space` can be `tokamak_rz`. It takes increasing
 `r_edges` (nonnegative cm), increasing `z_edges` (cm), and a two-dimensional
 `emissivity` array with one row per R bin and one value per Z bin. Each value

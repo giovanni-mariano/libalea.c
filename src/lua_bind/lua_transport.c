@@ -226,9 +226,10 @@ static alea_source_t* source_from_table_depth(lua_State* L, int idx,
         luaL_checktype(L, -1, LUA_TTABLE);
         static const char* const spaces[] = {
             "point", "box", "line", "sphere", "cylinder", "tokamak_rz",
-            "cartesian_mesh"
+            "cartesian_mesh", "torus"
         };
-        int spatial = enum_field(L, lua_absindex(L, -1), "type", spaces, 7, -1);
+        int spatial = enum_field(L, lua_absindex(L, -1), "type", spaces,
+                                 sizeof(spaces) / sizeof(spaces[0]), -1);
         if (spatial < 0) luaL_error(L, "space requires type");
         spec.space = (alea_source_space_t)spatial;
         if (spatial == 0) vec3_field(L, lua_absindex(L, -1), "position", spec.position, 1);
@@ -247,6 +248,13 @@ static alea_source_t* source_from_table_depth(lua_State* L, int idx,
                                   "value_mode", modes, 2, -1);
             if (mode < 0) luaL_error(L, "cartesian_mesh requires value_mode");
             spec.mesh_value_mode = (alea_source_mesh_values_t)mode;
+        } else if (spatial == ALEA_SOURCE_TORUS) {
+            lua_getfield(L, -1, "major_radius");
+            spec.outer_radius = luaL_checknumber(L, -1);
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "minor_radius");
+            spec.inner_radius = luaL_checknumber(L, -1);
+            lua_pop(L, 1);
         } else {
             if (spatial == 3)
                 vec3_field(L, lua_absindex(L, -1), "center", spec.center, 1);

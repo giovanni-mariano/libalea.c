@@ -1,0 +1,9 @@
+view,species,history,energy_min_mev,energy_max_mev,sum,sum_squared,counts_per_s,standard_error_per_s
+upper,neutron,all,0.1,14.2,3391.0,3391.0,33.91,0.5823130640041361
+upper,neutron,uncollided,0.1,14.2,3106.0,3106.0,31.06,0.5573063393412132
+upper,neutron,collided,0.1,14.2,285.0,285.0,2.8499999999999996,0.16881919043757787
+upper,photon,all,0.1,20.0,78.0,78.0,0.78,0.08831757466099224
+lower,neutron,all,0.1,14.2,3357.0,3357.0,33.57,0.5793865151243057
+lower,neutron,uncollided,0.1,14.2,3081.0,3081.0,30.81,0.555059015348733
+lower,neutron,collided,0.1,14.2,276.0,276.0,2.76,0.16613224882604594
+lower,photon,all,0.1,20.0,85.0,85.0,0.85,0.09219540585083363

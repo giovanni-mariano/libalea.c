@@ -19,7 +19,8 @@ typedef struct alea_source alea_source_t;
 typedef enum {
     ALEA_SOURCE_POINT, ALEA_SOURCE_BOX, ALEA_SOURCE_LINE,
     ALEA_SOURCE_SPHERE, ALEA_SOURCE_CYLINDER, ALEA_SOURCE_TOKAMAK_RZ,
-    ALEA_SOURCE_CARTESIAN_MESH
+    ALEA_SOURCE_CARTESIAN_MESH,
+    ALEA_SOURCE_TORUS /* uniform circular torus centered at the origin about z */
 } alea_source_space_t;
 typedef enum { ALEA_SOURCE_MESH_DENSITY, ALEA_SOURCE_MESH_STRENGTH }
     alea_source_mesh_values_t;
@@ -60,8 +61,8 @@ typedef struct {
     size_t mesh_edge_count[3];
     const double* mesh_values; /* (x bin,y bin,z bin), z fastest */
     alea_source_mesh_values_t mesh_value_mode; /* density/cm^3 or voxel strength */
-    double inner_radius; /* sphere/cylinder shell, cm; zero for full volume */
-    double outer_radius; /* sphere/cylinder shell, cm */
+    double inner_radius; /* shell inner radius (zero for full volume), or torus minor radius, cm */
+    double outer_radius; /* shell outer radius, or torus major radius, cm */
     double direction[3]; /* mono direction or cone/cosine/tabulated axis */
     double cone_half_angle; /* cone half-angle in radians, [0, pi] */
     const double* angle_mu; /* tabulated polar cosine coordinates, [-1, 1] */

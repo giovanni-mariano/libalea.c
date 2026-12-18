@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Giovanni MARIANO
+# SPDX-License-Identifier: MPL-2.0
+"""Run the D038 camera in coupled continuous-energy transport.
+
+Run python examples/python/camera_continuous.py DATA_ROOT OUTPUT to write
+rates.csv and report.json. Lengths are in cm and energies are in MeV.
+The D038 energy windows apply at the disks. Transport follows particles
+outside those windows.
+"""
+
+import argparse
+import csv
+import hashlib
+import json
+import math
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+from time import perf_counter
+
+import pyalea
+
+
+MATERIAL_FILE = Path(__file__).resolve().parents[2] / "plan/tokamak_camera_materials.json"
+EMISSION = 1e6  # neutrons/s
+HISTORY_LIMIT = (1 << 32) - 1
+SEED_LIMIT = (1 << 64) - 1
+SOURCE = dict(particle="neutron", energy=14.1, angle=dict(type="isotropic"),
+              space=dict(type="torus", major_radius=3., minor_radius=1.))
+VIEWS = (("upper", .45), ("lower", -.45))
+COMPONENTS = (("neutron", "all"), ("neutron", "uncollided"),
+              ("neutron", "collided"), ("photon", "all"))
+ENERGY_BOUNDS = {"neutron": (0.1, 14.2), "photon": (0.1, 20.)}
+
+
+def camera_deck(metadata):
+    """Build the D038 material regions, coalescing subcells of the same material."""
+    cells = []
+    cards = []
+    materials = {material["name"]: material for material in metadata["materials"]}
+    for cell, name in enumerate(("panel", "collimator"), start=1):
+        composition = materials[name]["composition"]
+        densities = [entry["number_density_atoms_per_barn_cm"] for entry in composition]
+        density = math.fsum(densities)
+        cells.append(f"{cell} {cell} {density!r} -{cell} 3 4 imp:n=1 imp:p=1")
+        for i, (entry, number_density) in enumerate(zip(composition, densities)):
+            prefix = f"m{cell} " if i == 0 else "     "
+            cards.append(f"{prefix}{entry['neutron_ace_id']} {number_density / density!r}")
+
+    return "\n".join([
+        "D038 continuous-energy tokamak camera",
+        *cells,
+        "3 0 -5 #1 #2 imp:n=1 imp:p=1",
+        "99 0 5 imp:n=0 imp:p=0",
+        "",
+        "1 rpp 4.5 5 -1.2 1.2 -1.5 1.5",
+        "2 rpp 5 6.5 -1.2 1.2 -1.5 1.5",
+        "3 c/x 0 .45 .29",
+        "4 c/x 0 -.45 .29",
+        "5 so 8",
+        "",
+        "mode n p",
+        *cards,
+        "",
+    ])
+
+
+def camera_tallies():
+    # Every source point and material point is within the D038 11 cm
+    # aperture trace limit, so no additional flight-length filter is needed.
+    # One energy bin keeps the broadband sum of squares, including
+    # correlations among all accepted hits from the same history.
+    return [
+        dict(score="surface_current", domain="surface", shape="disk",
+             center=[6.7, 0, height], normal=[-1, 0, 0], radius=.13, mu_min=.965,
+             particle=species, history=history, energy_edges=list(ENERGY_BOUNDS[species]),
+             response=[1.])
+        for _, height in VIEWS
+        for species, history in COMPONENTS
+    ]
+
+
+def history_chunks(histories, jobs):
+    """Return contiguous (history_offset, count) pairs for a common seed."""
+    if not 1 <= histories <= HISTORY_LIMIT:
+        raise ValueError(f"histories must be in 1..{HISTORY_LIMIT}")
+    if jobs < 1:
+        raise ValueError("jobs must be positive")
+    jobs = min(histories, jobs)
+    count, remainder = divmod(histories, jobs)
+    return [(job * count + min(job, remainder), count + (job < remainder))
+            for job in range(jobs)]
+
+
+def run_chunk(data_root, metadata, deck, seed, chunk):
+    from camera_ace import camera_xsdir
+
+    offset, count = chunk
+    config = dict(histories=count, seed=seed, history_offset=offset, coupled=True,
+                  source=SOURCE, tallies=camera_tallies())
+    system = pyalea.load_mcnp_string(deck)
+    with camera_xsdir(data_root, metadata) as xsdir:
+        result = pyalea.transport_run(system, xsdir, config)
+    tallies = result["tallies"]
+    if result["histories"] != count or any(tally["histories"] != count for tally in tallies):
+        raise RuntimeError(f"incomplete transport for histories {offset}..{offset + count - 1}")
+    if len(tallies) != len(config["tallies"]) or any(tally["bin_count"] != 1 for tally in tallies):
+        raise RuntimeError(f"unexpected surface tally layout at history offset {offset}")
+    return dict(history_offset=offset, histories=result["histories"],
+                sums=[float(tally["sum"][0]) for tally in tallies],
+                sums_squared=[float(tally["sum_squared"][0]) for tally in tallies])
+
+
+def pool_rates(chunks, histories):
+    """Pool raw history moments and scale the sample mean and its SE to rates."""
+    completed = 0
+    for chunk in chunks:
+        if chunk["history_offset"] != completed:
+            raise RuntimeError(f"missing or overlapping chunk at history offset {completed}")
+        completed += chunk["histories"]
+    if completed != histories:
+        raise RuntimeError(f"completed {completed} of {histories} requested histories")
+
+    rates = []
+    for view, _ in VIEWS:
+        for species, history in COMPONENTS:
+            index = len(rates)
+            total = math.fsum(chunk["sums"][index] for chunk in chunks)
+            squared = math.fsum(chunk["sums_squared"][index] for chunk in chunks)
+            if not (math.isfinite(total) and math.isfinite(squared) and total >= 0 and squared >= 0):
+                raise RuntimeError(f"invalid moments for {view} {species} {history}")
+            mean = total / histories
+            error = None
+            if total > 0 and histories > 1:
+                # The exact numerator is nonnegative, with roundoff possible
+                # when all histories have the same score.
+                residual = max(0., squared - total * mean)
+                error = EMISSION * math.sqrt(residual / (histories * (histories - 1)))
+            rates.append(dict(view=view, species=species, history=history,
+                              energy_min_mev=ENERGY_BOUNDS[species][0],
+                              energy_max_mev=ENERGY_BOUNDS[species][1],
+                              sum=total, sum_squared=squared, counts_per_s=EMISSION * mean,
+                              standard_error_per_s=error))
+    return rates
+
+
+def solve(data_root, *, histories, seed, jobs):
+    start = perf_counter()
+    chunks = history_chunks(histories, jobs)
+    if not 0 <= seed <= SEED_LIMIT:
+        raise ValueError(f"seed must be in 0..{SEED_LIMIT}")
+    material_bytes = MATERIAL_FILE.read_bytes()
+    metadata = json.loads(material_bytes)["metadata"]
+    deck = camera_deck(metadata)
+    if len(chunks) == 1:
+        results = [run_chunk(data_root, metadata, deck, seed, chunks[0])]
+    else:
+        with ProcessPoolExecutor(max_workers=len(chunks),
+                                 mp_context=multiprocessing.get_context("spawn")) as pool:
+            futures = [pool.submit(run_chunk, data_root, metadata, deck, seed, chunk)
+                       for chunk in chunks]
+            results = [future.result() for future in futures]
+
+    rates = pool_rates(results, histories)
+    return dict(
+        provenance=dict(model="D038 continuous-energy tokamak camera",
+                        libalea=pyalea.version(), length_unit="cm", energy_unit="MeV",
+                        data_root=str(data_root.resolve()), material_file=MATERIAL_FILE.name,
+                        material_sha256=hashlib.sha256(material_bytes).hexdigest(),
+                        material_metadata=metadata, mcnp_deck=deck,
+                        source=dict(SOURCE, emission_per_s=EMISSION), coupled=True,
+                        tallies=camera_tallies(), seed=seed, jobs=len(chunks)),
+        histories_requested=histories,
+        histories_completed=sum(result["histories"] for result in results),
+        chunks=[dict(history_offset=offset, histories=count) for offset, count in chunks],
+        rates=rates,
+        uncertainty="One source-history standard error. Null for zero score or one history.",
+        elapsed_seconds=perf_counter() - start,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("data_root", type=Path, help="directory with the D038 ACE data")
+    parser.add_argument("output", type=Path, help="output directory")
+    parser.add_argument("--histories", type=int, default=1_000_000)
+    parser.add_argument("--seed", type=int, default=9401)
+    parser.add_argument("--jobs", type=int, default=1)
+    args = parser.parse_args()
+    try:
+        report = solve(args.data_root, histories=args.histories, seed=args.seed, jobs=args.jobs)
+        report_text = json.dumps(report, indent=2, allow_nan=False)
+        args.output.mkdir(parents=True, exist_ok=True)
+        with (args.output / "rates.csv").open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(stream, fieldnames=list(report["rates"][0]))
+            writer.writeheader()
+            writer.writerows(report["rates"])
+        (args.output / "report.json").write_text(report_text + "\n", encoding="utf-8")
+    except (OSError, ValueError, RuntimeError, OverflowError, ImportError) as exc:
+        parser.exit(1, f"{parser.prog}: {exc}\n")
+    print(f"Completed {report['histories_completed']} histories. Saved results to {args.output}")
+
+
+if __name__ == "__main__":
+    main()

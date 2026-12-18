@@ -126,6 +126,56 @@ TEST(analytic_spatial_sources_use_length_area_and_volume_measures) {
     alea_source_free(source);
 }
 
+TEST(torus_samples_uniform_volume_and_replays_history_ids) {
+    const double major = 3.0, minor = 1.0;
+    alea_source_spec_t spec = {
+        .space = ALEA_SOURCE_TORUS, .angle = ALEA_SOURCE_ISOTROPIC,
+        .outer_radius = major, .inner_radius = minor,
+        .energy = 14.1, .weight = 1
+    };
+    alea_source_t* source = NULL;
+    ASSERT_EQ(alea_source_prepare(&spec, &source), ALEA_OK);
+    const uint32_t count = 20000;
+    double sum_r = 0.0, sum_z2 = 0.0;
+    for (uint32_t i = 0; i < count; ++i) {
+        alea_transport_source_t sample;
+        ASSERT_EQ(alea_source_sample(source, 72, i, &sample), ALEA_OK);
+        const double* p = sample.position;
+        double r = hypot(p[0], p[1]);
+        ASSERT(hypot(r - major, p[2]) <= minor + 1e-12);
+        sum_r += r;
+        sum_z2 += p[2]*p[2];
+    }
+    ASSERT_NEAR(sum_r / count, major + minor*minor/(4*major), 0.015);
+    ASSERT_NEAR(sum_z2 / count, minor*minor/4, 0.01);
+    alea_transport_source_t batch[4];
+    ASSERT_EQ(alea_source_sample_batch(source, 72, 123, 4, batch), ALEA_OK);
+    for (uint32_t i = 0; i < 4; ++i) {
+        alea_transport_source_t replay;
+        ASSERT_EQ(alea_source_sample(source, 72, 123 + i, &replay), ALEA_OK);
+        ASSERT_EQ(memcmp(&batch[i], &replay, sizeof(replay)), 0);
+    }
+    alea_source_free(source);
+}
+
+TEST(torus_rejects_nonfinite_or_unordered_radii) {
+    const double radii[][2] = {
+        {3, 0}, {3, -1}, {1, 1}, {1, 2}, {0, 1},
+        {INFINITY, 1}, {NAN, 1}, {3, INFINITY}, {3, NAN}
+    };
+    alea_source_spec_t spec = {
+        .space = ALEA_SOURCE_TORUS, .angle = ALEA_SOURCE_ISOTROPIC,
+        .energy = 14.1, .weight = 1
+    };
+    for (size_t i = 0; i < sizeof(radii)/sizeof(radii[0]); ++i) {
+        alea_source_t* source = NULL;
+        spec.outer_radius = radii[i][0];
+        spec.inner_radius = radii[i][1];
+        ASSERT_EQ(alea_source_prepare(&spec, &source), ALEA_ERR_INVALID_ARG);
+        ASSERT_EQ(source, NULL);
+    }
+}
+
 TEST(discrete_energy_lines_copy_input_and_replay) {
     double energies[] = {2.45, 14.1};
     double weights[] = {1, 3};

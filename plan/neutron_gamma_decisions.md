@@ -2968,3 +2968,45 @@ histories and seed 3323, the downstream disk measured 0.538000 ± 0.002878
 uncollided crossings per neutron against 0.537022 from exponential
 attenuation. Collided crossings contributed 0.158667 per neutron.
 The uncertainty is one source-history standard error.
+
+## D041b Compare the two-view camera with analogue transport
+
+2026-12-18 · Phase 6 · Follows D041a
+
+Use the [continuous-energy driver](../examples/python/camera_continuous.py)
+to establish a baseline before introducing variance reduction. Preserve
+the D038 source, aperture acceptance and number densities. Select the
+four neutron and four photoatomic ACE tables by identifier and verify
+the header at each file address. The multigroup matrices play no role
+in the continuous-energy calculation.
+
+Add a circular torus to the prepared source API in C, Python and Lua.
+For major radius R₀ and minor radius a, draw a uniform point in the
+cross-section disk, accept with probability R/(R₀ + a), then draw a
+uniform toroidal angle. This samples the volume element R dR dz dφ
+without discretizing the plasma edge. Check the support, the mean
+radius R₀ + a²/(4R₀), the second moment of z equal to a²/4, and replay
+by history ID.
+
+Use the same seed across process chunks with disjoint history ranges.
+Pool first and second moments of the complete history scores. Score
+total neutron current separately so its variance includes the covariance
+of direct and collided scores. Keep an empty standard error for a
+detector with no observed crossings. In Random Ray, fold the three
+neutron bands together within each seed before estimating uncertainty.
+Use the refined P9 neutron and P4 photon results from D039d.
+
+The [100-million-history run](d041b/README.md) at seed 9401 produced
+33.91 ± 0.58 and 33.57 ± 0.58 neutron counts/s. Monte Carlo exceeded
+Random Ray by 0.246 and 0.219 counts/s for collided neutrons. These
+differences are 1.32 and 1.09 times the quadrature sum of sampling
+errors. Only 78 and 85 photon crossings were scored, giving about 11%
+relative standard errors. The separate NumPy calculation of direct
+neutron current gave 31.0014 ± 0.0101 counts/s per view.
+
+Keep the analogue calculation as a check for variance reduction.
+Prioritize collided neutron and photon precision before attributing
+differences to group collapse or scattering order. A common geometry
+library, shared evaluated data and the ability of continuous-energy
+particles to leave the group grid and produce accepted descendants
+limit what this comparison can establish.

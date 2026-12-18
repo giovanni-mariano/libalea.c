@@ -35,4 +35,5 @@ tests/nucdata/njoy-test59/
 tests/nucdata/njoy-test25/
 
 /examples/python/__pycache__/
+/tests/reference/__pycache__/
 /examples/python/.ipynb_checkpoints/

@@ -253,7 +253,8 @@ Use common group data to isolate transport error. Then proceed in this order.
    correlations between Green coefficients used in the same folded rate.
 3. D026 compares a [two-channel toroidal source benchmark](../tests/integration/test_tokamak_camera.c)
    against independent Monte Carlo integration of direct and single-collision
-   responses. A continuous-energy, multiple-scattering comparison remains open.
+   responses. D041b extends the comparison to continuous-energy transport
+   with multiple scattering and the D038 materials.
 4. D026b separates [spatial averaging and sampling errors](tokamak_camera_convergence.pdf)
    in the camera. Prioritize collimator refinement and independent chord sets
    before relying on secondary rates.
@@ -363,6 +364,12 @@ Use common group data to isolate transport error. Then proceed in this order.
     collision ancestry and per-history statistics before using these
     estimators for a continuous-energy camera reference.
 
-The continuous-energy comparison remains necessary to quantify errors from
-the energy groups and reaction data. Full-machine geometry support and
-an E-lite comparison follow the simplified camera.
+32. D041b runs [coupled continuous-energy Monte Carlo](d041b/README.md)
+    for the two-view camera and compares broadband direct neutron,
+    collided neutron and photon rates with the D039d chord sets.
+    A separate source-to-disk integral checks the uncollided signal.
+
+Next, reduce the variance of the rare secondary scores and verify the
+estimator against the analogue calculation. Compare energy-resolved
+responses and isolate spatial, angular and energy discretization errors
+before moving to full-machine geometry and E-lite.

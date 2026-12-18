@@ -125,12 +125,12 @@ static int tr_source_spec(PyObject* config, alea_source_spec_t* spec) {
     }
     static const char* const spaces[] = {
         "point", "box", "line", "sphere", "cylinder", "tokamak_rz",
-        "cartesian_mesh"
+        "cartesian_mesh", "torus"
     };
     static const char* const angles[] = {
         "monodirectional", "isotropic", "cone", "cosine", "tabulated_mu", "radial"
     };
-    int spatial = tr_name(space, "type", spaces, 7, -1);
+    int spatial = tr_name(space, "type", spaces, sizeof(spaces)/sizeof(spaces[0]), -1);
     int angular = tr_name(angle, "type", angles, 6, -1);
     if (spatial < 0 || angular < 0) {
         if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "space and angle require type");
@@ -158,6 +158,17 @@ static int tr_source_spec(PyObject* config, alea_source_spec_t* spec) {
             return -1;
         }
         spec->mesh_value_mode = (alea_source_mesh_values_t)mode;
+    } else if (spatial == ALEA_SOURCE_TORUS) {
+        PyObject* major = PyDict_GetItemString(space, "major_radius");
+        PyObject* minor = PyDict_GetItemString(space, "minor_radius");
+        if (!major || !minor) {
+            PyErr_SetString(PyExc_ValueError, "torus requires major_radius and minor_radius in cm");
+            return -1;
+        }
+        spec->outer_radius = PyFloat_AsDouble(major);
+        if (PyErr_Occurred()) return -1;
+        spec->inner_radius = PyFloat_AsDouble(minor);
+        if (PyErr_Occurred()) return -1;
     } else {
         if (spatial == 3) {
             if (tr_vec3(space, "center", spec->center, 1) < 0) return -1;
