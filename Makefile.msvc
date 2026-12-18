@@ -751,7 +751,7 @@ $(BUILD)\alea_xml\region.obj: $(SRC)\alea_xml\region.c dirs
 $(BUILD)\serpent\serpent_export.obj: $(SRC)\serpent\serpent_export.c dirs
 	$(CC) $(CFLAGS) $(INCLUDES) /c /Fo$(BUILD)\serpent\ $(SRC)\serpent\serpent_export.c
 
-$(BUILD)\transport\fixed_source.obj: $(SRC)\transport\fixed_source.c dirs
+$(BUILD)\transport\fixed_source.obj: $(SRC)\transport\fixed_source.c $(SRC)\transport\tally_internal.h include\alea_tally.h dirs
 	$(CC) $(CFLAGS) $(INCLUDES) /c /Fo$(BUILD)\transport\ $(SRC)\transport\fixed_source.c
 
 $(BUILD)\transport\paired_sweep.obj: $(SRC)\transport\paired_sweep.c dirs
@@ -790,7 +790,7 @@ $(BUILD)\transport\material_binding.obj: $(SRC)\transport\material_binding.c dir
 $(BUILD)\transport\source.obj: $(SRC)\transport\source.c dirs
 	$(CC) $(CFLAGS) $(INCLUDES) /c /Fo$(BUILD)\transport\ $(SRC)\transport\source.c
 
-$(BUILD)\transport\tally.obj: $(SRC)\transport\tally.c dirs
+$(BUILD)\transport\tally.obj: $(SRC)\transport\tally.c $(SRC)\transport\tally_internal.h $(SRC)\transport\surface_crossing.h include\alea_tally.h dirs
 	$(CC) $(CFLAGS) $(INCLUDES) /c /Fo$(BUILD)\transport\ $(SRC)\transport\tally.c
 
 $(BUILD)\nucdata\alloc.obj: $(SRC)\nucdata\alloc.c dirs

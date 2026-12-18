@@ -789,6 +789,10 @@ build, query, export, and reload a model, or
 The geometry, visualization and Random Ray camera scripts need only PyAlea
 and NumPy. The fixed-source Monte Carlo examples require external ACE
 nuclear data and describe their inputs in their module docstrings.
+For continuous-energy Monte Carlo detectors, see the
+[surface current example](../../docs/TRANSPORT_TALLIES.md#surface-current)
+for `pyalea.transport_run`. The tally accepts virtual apertures or an
+existing physical boundary and supports angle and energy bins.
 
 Standalone primitives can be evaluated without creating a `System`:
 

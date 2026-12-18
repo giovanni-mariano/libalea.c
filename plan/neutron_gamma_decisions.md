@@ -2930,3 +2930,41 @@ a changed radial distribution separately. Count fluctuations, chord
 sampling, model assumptions and discretization can all affect the
 inferred profile. Both transport directions use the same multigroup
 physics. The independent continuous-energy comparison remains open.
+
+## D041a Score surface current in forward Monte Carlo
+
+2026-12-18 · Phase 6 · Reference transport
+
+Keep detector scoring in the general fixed-source tally plan. Add a
+surface registration function and a result accessor so existing tally
+structures retain their layout. The Python interface uses the same
+transport run as other tallies.
+
+An ideal detector counts incident statistical weight once per accepted
+crossing. Projected area is already represented by the sampled tracks.
+Apply optional energy-dependent response in counts per crossing. Use
+the transported energy, arrival time and incident material at the hit.
+Form moments from the total for each complete source history, including
+all descendants and repeat hits.
+
+Use scene-facing normals for virtual planes, disks and rectangles, as
+in the Random Ray aperture model. Score incoming flights on the interval
+open at the start and closed at the end. A second mode counts incidence
+from either side of an existing physical boundary by navigator surface ID.
+Score before the boundary action. A periodic relocation has no flight
+and cannot generate a virtual crossing.
+
+Uncollided means the original source particle before its first nuclear
+or photoatomic collision. Every descendant is collided from birth.
+Reflection and transmission preserve this classification. For a neutron
+source, a photon surface score therefore includes prompt production and
+any subsequent photon scattering. This estimator does not implement
+variance reduction or validate the camera by itself.
+
+The [slab example](../examples/python/sandwich_slab_transport.py)
+checks the uncollided current independently of the energy-window
+track-length estimate. With FENDL-3.2c Fe-56 and Al-27, 30,000 source
+histories and seed 3323, the downstream disk measured 0.538000 ± 0.002878
+uncollided crossings per neutron against 0.537022 from exponential
+attenuation. Collided crossings contributed 0.158667 per neutron.
+The uncertainty is one source-history standard error.

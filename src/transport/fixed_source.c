@@ -267,6 +267,8 @@ alea_error_t alea_transport_run_sampled_source(
         .track_length = path_sum, .track_length_squared = path_sum_squared,
         .tallies = tallies
     };
+    const bool surface_scores = tallies &&
+        alea_tally_plan_has_surface_scores(options->tally_plan);
     alea_error_t err = ALEA_OK;
     for (uint64_t local_h = 0; local_h < options->histories; ++local_h) {
         uint32_t h = options->history_offset + (uint32_t)local_h;
@@ -429,16 +431,30 @@ alea_error_t alea_transport_run_sampled_source(
                                              particle.energy, ALEA_ERR_INVALID_STATE);
                         break;
                     }
+                    uint32_t particle_mask =
+                        particle.type == ALEA_NUC_PARTICLE_PHOTON ?
+                            ALEA_TALLY_PHOTON : ALEA_TALLY_NEUTRON;
                     if (tallies && alea_tally_plan_has_track_scores(
                             options->tally_plan)) {
                         err = alea_tally_record_track(tallies,
                             options->tally_plan, &location, position,
                             particle.direction, event.distance, particle.weight,
                             particle.energy, particle.time, speed,
-                            particle.type == ALEA_NUC_PARTICLE_PHOTON ?
-                                ALEA_TALLY_PHOTON : ALEA_TALLY_NEUTRON,
+                            particle_mask,
                             location.kind == ALEA_NAV_MATERIAL ?
                                 &evaluation : NULL);
+                        if (err != ALEA_OK) {
+                            err = fail_transport(failure, h, events, &location,
+                                position, particle.energy, err);
+                            break;
+                        }
+                    }
+                    if (surface_scores) {
+                        err = alea_tally_record_surfaces(tallies,
+                            options->tally_plan, &location, position,
+                            particle.direction, &event, particle.weight,
+                            particle.energy, particle.time, speed, particle_mask,
+                            particle_ordinal != 0 || collisions != 0);
                         if (err != ALEA_OK) {
                             err = fail_transport(failure, h, events, &location,
                                 position, particle.energy, err);

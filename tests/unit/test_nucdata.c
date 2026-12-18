@@ -17,6 +17,7 @@
 #include "nucdata/nuclear_internal.h"
 #include "util/alea_parallel.h"
 #include "alea_test.h"
+#include <float.h>
 #include <math.h>
 #include <limits.h>
 #include <stdint.h>
@@ -5129,9 +5130,26 @@ TEST(fixed_neutron_transport_preserves_optical_depth_across_cells_and_void) {
         ASSERT_EQ(alea_nuc_cell_bindings_prepare(sys, xsdir,
             ALEA_NUC_BIND_NEUTRON, &req, NULL, &binding), ALEA_OK);
         ASSERT_NOT_NULL(binding);
+        alea_tally_plan_t* plan = alea_tally_plan_create(sys);
+        ASSERT_NOT_NULL(plan);
+        alea_tally_spec_t spec = {
+            .score = ALEA_TALLY_SURFACE_CURRENT, .domain = ALEA_TALLY_SURFACE,
+            .material_id = 1
+        };
+        alea_tally_surface_t surface = {
+            .shape = ALEA_TALLY_BOUNDARY, .surface_id = 1
+        };
+        ASSERT_EQ(alea_tally_plan_add_surface(plan, &spec, &surface, NULL),
+                  ALEA_OK);
+        spec.material_id = -1;
+        ASSERT_EQ(alea_tally_plan_add_surface(plan, &spec, &surface, NULL),
+                  ALEA_OK);
+        options.tally_plan = plan;
         alea_transport_failure_t failure = {0};
         ASSERT_EQ(alea_transport_run_fixed_neutron(sys, binding, &source,
             &options, &results[split], &failure), ALEA_OK);
+        options.tally_plan = NULL;
+        alea_tally_plan_free(plan);
         ASSERT_EQ(results[split].absorbed + results[split].leaked,
                   options.histories);
         ASSERT_EQ(results[split].collisions, results[split].absorbed);
@@ -5140,6 +5158,14 @@ TEST(fixed_neutron_transport_preserves_optical_depth_across_cells_and_void) {
         size_t gap_index = split ? 2 : 1;
         ASSERT_NEAR(results[split].track_length[gap_index] /
                     options.histories, exp(-0.2), 0.02);
+        /* Each entry into the void traverses exactly 1 cm there. */
+        alea_tally_view_t view;
+        ASSERT_EQ(alea_tally_results_view(results[split].tallies, 0, &view),
+                  ALEA_OK);
+        ASSERT_NEAR(view.sum[0], results[split].track_length[gap_index], 1e-8);
+        ASSERT_EQ(alea_tally_results_view(results[split].tallies, 1, &view),
+                  ALEA_OK);
+        ASSERT_NEAR(view.sum[0], 0, 1e-12);
         alea_nuc_cell_bindings_free(binding);
         alea_destroy(sys);
     }
@@ -5379,6 +5405,22 @@ TEST(fixed_neutron_transport_reflects_void_ray_then_leaks) {
     tally_spec.dimensions[0] = 2;
     tally_spec.dimensions[1] = tally_spec.dimensions[2] = 1;
     ASSERT_EQ(alea_tally_plan_add(plan, &tally_spec, NULL), ALEA_OK);
+    tally_spec = (alea_tally_spec_t){
+        .score = ALEA_TALLY_SURFACE_CURRENT, .domain = ALEA_TALLY_SURFACE,
+        .particle_mask = ALEA_TALLY_NEUTRON
+    };
+    alea_tally_surface_t surface = {
+        .shape = ALEA_TALLY_BOUNDARY, .surface_id = 1,
+        .history = ALEA_TALLY_UNCOLLIDED
+    };
+    ASSERT_EQ(alea_tally_plan_add_surface(plan, &tally_spec, &surface, NULL),
+              ALEA_OK);
+    surface.surface_id = 2;
+    ASSERT_EQ(alea_tally_plan_add_surface(plan, &tally_spec, &surface, NULL),
+              ALEA_OK);
+    surface.history = ALEA_TALLY_COLLIDED;
+    ASSERT_EQ(alea_tally_plan_add_surface(plan, &tally_spec, &surface, NULL),
+              ALEA_OK);
     alea_transport_source_t source = {
         .position = {1, 0, 0},
         .particle = {ALEA_NUC_PARTICLE_NEUTRON, 2.0,
@@ -5397,7 +5439,7 @@ TEST(fixed_neutron_transport_reflects_void_ray_then_leaks) {
     ASSERT_EQ(result.leaked, options.histories);
     ASSERT_EQ(result.collisions, 0);
     ASSERT_NEAR(result.track_length[0], 30.0, 1e-10);
-    ASSERT_EQ(alea_tally_results_count(result.tallies), 3);
+    ASSERT_EQ(alea_tally_results_count(result.tallies), 6);
     alea_tally_view_t view;
     ASSERT_EQ(alea_tally_results_view(result.tallies, 0, &view), ALEA_OK);
     ASSERT_EQ(view.bin_ids[0], 1);
@@ -5412,6 +5454,12 @@ TEST(fixed_neutron_transport_reflects_void_ray_then_leaks) {
     ASSERT_EQ(view.bin_count, 2);
     ASSERT_NEAR(view.sum[0], 20.0, 1e-10);
     ASSERT_NEAR(view.sum[1], 10.0, 1e-10);
+    ASSERT_EQ(alea_tally_results_view(result.tallies, 3, &view), ALEA_OK);
+    ASSERT_NEAR(view.sum[0], (double)result.reflections, 1e-12);
+    ASSERT_EQ(alea_tally_results_view(result.tallies, 4, &view), ALEA_OK);
+    ASSERT_NEAR(view.sum[0], (double)result.leaked, 1e-12);
+    ASSERT_EQ(alea_tally_results_view(result.tallies, 5, &view), ALEA_OK);
+    ASSERT_NEAR(view.sum[0], 0, 1e-12);
     alea_transport_result_free(&result);
     alea_tally_plan_free(plan);
     alea_nuc_cell_bindings_free(binding);
@@ -5529,6 +5577,130 @@ TEST(fixed_photon_source_scores_void_flight_and_leakage) {
     alea_transport_result_free(&result);
     ASSERT_EQ(alea_transport_run_fixed_neutron(sys, binding, &source,
         &options, &result, &failure), ALEA_ERR_INVALID_ARG);
+    alea_tally_plan_free(plan);
+    alea_nuc_cell_bindings_free(binding);
+    alea_destroy(sys);
+}
+
+TEST(fixed_photon_surface_currents_are_split_invariant) {
+    alea_system_t* sys = alea_create();
+    ASSERT_NOT_NULL(sys);
+    int inner = alea_sphere_surface(sys, 17, 0, 0, 0, 1.25);
+    int outer = alea_sphere_surface(sys, 25, 0, 0.75, 0, 3);
+    ASSERT_TRUE(inner >= 0 && outer >= 0);
+    ASSERT_EQ(alea_add_cell(sys, 1, alea_halfspace(sys, inner, -1),
+                            ALEA_MATERIAL_VOID, 0, 0), 0);
+    ASSERT_EQ(alea_add_cell(sys, 2,
+        alea_intersection(sys, alea_halfspace(sys, inner, +1),
+            alea_halfspace(sys, outer, -1)), ALEA_MATERIAL_VOID, 0, 0), 1);
+    ASSERT_EQ(alea_surface_set_boundary(sys, 25, ALEA_BOUNDARY_VACUUM), 0);
+    alea_nuc_xsdir_t xsdir = {0};
+    alea_nuc_cell_bindings_t* binding = NULL;
+    ASSERT_EQ(alea_nuc_cell_bindings_prepare(sys, &xsdir,
+        ALEA_NUC_BIND_PHOTON, NULL, NULL, &binding), ALEA_OK);
+    alea_tally_plan_t* plan = alea_tally_plan_create(sys);
+    ASSERT_NOT_NULL(plan);
+    const double energy_edges[] = {0, 2, 4};
+    const double mu_edges[] = {0, 0.75, 1};
+    const double response[] = {11, 3};
+    const double launch_time = 1e-9, light_speed = 2.99792458e10;
+    alea_tally_spec_t spec = {
+        .score = ALEA_TALLY_SURFACE_CURRENT, .domain = ALEA_TALLY_SURFACE,
+        .particle_mask = ALEA_TALLY_PHOTON, .material_id = -1,
+        .energy_edges = energy_edges, .energy_group_count = 2
+    };
+    const struct {
+        alea_tally_surface_t surface;
+        size_t bin;
+        double score;
+    } cases[] = {
+        /* The two sphere hits have mu = sqrt(R*R-y*y)/R = 0.8. */
+        {{.shape = ALEA_TALLY_BOUNDARY, .surface_id = 17, .mu_min = 0.75},
+         3, 12},
+        {{.shape = ALEA_TALLY_PLANE, .center = {0, 0.75, 0},
+          .normal = {-3, 4, 0}}, 2, 6},
+        /* Both patches include the hit at their edge on the vacuum flight. */
+        {{.shape = ALEA_TALLY_DISK, .center = {3, 0, 0},
+          .normal = {-2, 0, 0}, .radius = 0.75, .mu_min = 1}, 3, 6},
+        {{.shape = ALEA_TALLY_RECTANGLE, .center = {3, 0, -0.5},
+          .normal = {-2, 0, 0}, .axis_u = {1, 2, 0},
+          .half_width = 0.75, .half_height = 0.5}, 3, 6},
+        {{.shape = ALEA_TALLY_PLANE, .normal = {1, 0, 0}}, 0, 0},
+        {{.shape = ALEA_TALLY_PLANE, .center = {-2, 0, 0},
+          .normal = {-1, 0, 0}}, 0, 0},
+        {{.shape = ALEA_TALLY_DISK, .center = {3, 0, 0},
+          .normal = {-1, 0, 0}, .radius = 0.5}, 0, 0}
+    };
+    const size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; ++i) {
+        alea_tally_surface_t surface = cases[i].surface;
+        surface.mu_edges = mu_edges;
+        surface.mu_bin_count = 2;
+        surface.response = response;
+        /* The tilted plane is hit 2 cm into the history, inside the
+         * unsplit flight and exactly at the end of a split flight. */
+        spec.time_min = i == 1 ? launch_time + 1.9 / light_speed : 0;
+        spec.time_max = i == 1 ? launch_time + 2.1 / light_speed : 0;
+        ASSERT_EQ(alea_tally_plan_add_surface(plan, &spec, &surface, NULL),
+                  ALEA_OK);
+    }
+
+    alea_transport_source_t source = {
+        .position = {-2, 0.75, 0},
+        .particle = {ALEA_NUC_PARTICLE_PHOTON, 2.0, {1, 0, 0},
+                     2.0, launch_time}
+    };
+    alea_transport_options_t options = {
+        .histories = 3, .seed = 42, .max_events_per_history = 32,
+        .tally_plan = plan
+    };
+    for (int split = 0; split < 2; ++split) {
+        options.max_segment_distance = split ? 0.5 : 10;
+        alea_transport_result_t result = {0};
+        alea_transport_failure_t failure = {0};
+        ASSERT_EQ(alea_transport_run_fixed_source(sys, binding, &source,
+            &options, &result, &failure), ALEA_OK);
+        ASSERT_EQ(result.photon_leaked, options.histories);
+        ASSERT_EQ(result.boundary_crossings, 2 * options.histories);
+        ASSERT_EQ(result.collisions, 0);
+        ASSERT_EQ(alea_tally_results_count(result.tallies), count);
+        for (size_t i = 0; i < count; ++i) {
+            alea_tally_view_t view;
+            ASSERT_EQ(alea_tally_results_view(result.tallies, i, &view), ALEA_OK);
+            ASSERT_EQ(view.histories, options.histories);
+            ASSERT_EQ(view.spatial_bin_count, 2);
+            ASSERT_EQ(view.energy_group_count, 2);
+            ASSERT_EQ(view.bin_count, 4);
+            ASSERT_NULL(view.bin_ids);
+            for (size_t bin = 0; bin < view.bin_count; ++bin) {
+                double score = bin == cases[i].bin ? cases[i].score : 0;
+                ASSERT_NEAR(view.sum[bin], options.histories * score, 1e-12);
+                ASSERT_NEAR(view.sum_squared[bin],
+                            options.histories * score * score, 1e-12);
+            }
+        }
+        alea_transport_result_free(&result);
+    }
+
+    /* Each hit fits in a double, but the second hit overflows the history bin. */
+    const double huge_response[] = {0, 0.375 * DBL_MAX};
+    alea_tally_surface_t surface = {
+        .shape = ALEA_TALLY_BOUNDARY, .surface_id = 17,
+        .response = huge_response
+    };
+    ASSERT_EQ(alea_tally_plan_add_surface(plan, &spec, &surface, NULL), ALEA_OK);
+    options.max_segment_distance = 10;
+    options.history_offset = 7;
+    alea_transport_result_t result = {0};
+    alea_transport_failure_t failure = {0};
+    ASSERT_EQ(alea_transport_run_fixed_source(sys, binding, &source,
+        &options, &result, &failure), ALEA_ERR_OVERFLOW);
+    ASSERT_EQ(failure.error, ALEA_ERR_OVERFLOW);
+    ASSERT_EQ(failure.history_id, 7);
+    ASSERT_EQ(failure.particle_ordinal, 0);
+    ASSERT_EQ(failure.event_index, 2);
+    ASSERT_EQ(failure.cell_id, 1);
+    ASSERT_NULL(result.tallies);
     alea_tally_plan_free(plan);
     alea_nuc_cell_bindings_free(binding);
     alea_destroy(sys);
@@ -5737,6 +5909,15 @@ TEST(fixed_neutron_source_transports_produced_photons) {
     ASSERT_EQ(alea_tally_plan_add(plan, &spec, NULL), ALEA_OK);
     spec.score = ALEA_TALLY_LOCAL_DEPOSITION;
     ASSERT_EQ(alea_tally_plan_add(plan, &spec, NULL), ALEA_OK);
+    spec.score = ALEA_TALLY_SURFACE_CURRENT;
+    spec.domain = ALEA_TALLY_SURFACE;
+    alea_tally_surface_t surface = {
+        .shape = ALEA_TALLY_BOUNDARY, .surface_id = 1,
+        .history = ALEA_TALLY_COLLIDED
+    };
+    ASSERT_EQ(alea_tally_plan_add_surface(plan, &spec, &surface, NULL), ALEA_OK);
+    surface.history = ALEA_TALLY_UNCOLLIDED;
+    ASSERT_EQ(alea_tally_plan_add_surface(plan, &spec, &surface, NULL), ALEA_OK);
     alea_transport_source_t source = {
         .position = {0, 0, 0},
         .particle = {ALEA_NUC_PARTICLE_NEUTRON, 2.0,
@@ -5763,6 +5944,12 @@ TEST(fixed_neutron_source_transports_produced_photons) {
     ASSERT_TRUE(view.sum[0] > 0);
     ASSERT_EQ(alea_tally_results_view(result.tallies, 2, &view), ALEA_OK);
     ASSERT_TRUE(view.sum[0] > 0);
+    ASSERT_TRUE(result.photon_leaked > 0);
+    ASSERT_EQ(alea_tally_results_view(result.tallies, 3, &view), ALEA_OK);
+    ASSERT_EQ(view.histories, options.histories);
+    ASSERT_NEAR(view.sum[0], (double)result.photon_leaked, 1e-12);
+    ASSERT_EQ(alea_tally_results_view(result.tallies, 4, &view), ALEA_OK);
+    ASSERT_NEAR(view.sum[0], 0, 1e-12);
     alea_transport_result_free(&result);
     alea_nuc_cell_bindings_t* neutron_only = NULL;
     ASSERT_EQ(alea_nuc_cell_bindings_prepare(sys, xsdir,
@@ -5810,6 +5997,19 @@ TEST(fixed_neutron_transport_scattering_replays_across_distance_limits) {
     alea_nuc_cell_bindings_t* binding = NULL;
     ASSERT_EQ(alea_nuc_cell_bindings_prepare(sys, xsdir,
         ALEA_NUC_BIND_NEUTRON, &req, NULL, &binding), ALEA_OK);
+    alea_tally_plan_t* plan = alea_tally_plan_create(sys);
+    ASSERT_NOT_NULL(plan);
+    alea_tally_spec_t spec = {
+        .score = ALEA_TALLY_SURFACE_CURRENT, .domain = ALEA_TALLY_SURFACE,
+        .particle_mask = ALEA_TALLY_NEUTRON, .material_id = 1
+    };
+    alea_tally_surface_t surface = {
+        .shape = ALEA_TALLY_BOUNDARY, .surface_id = 1,
+        .history = ALEA_TALLY_UNCOLLIDED
+    };
+    ASSERT_EQ(alea_tally_plan_add_surface(plan, &spec, &surface, NULL), ALEA_OK);
+    surface.history = ALEA_TALLY_COLLIDED;
+    ASSERT_EQ(alea_tally_plan_add_surface(plan, &spec, &surface, NULL), ALEA_OK);
     alea_transport_source_t source = {
         .position = {0, 0, 0},
         .particle = {ALEA_NUC_PARTICLE_NEUTRON, 2.0,
@@ -5817,7 +6017,8 @@ TEST(fixed_neutron_transport_scattering_replays_across_distance_limits) {
     };
     alea_transport_options_t options = {
         .histories = 500, .seed = 7723,
-        .max_events_per_history = 1000, .max_segment_distance = 10
+        .max_events_per_history = 1000, .max_segment_distance = 10,
+        .tally_plan = plan
     };
     alea_transport_result_t direct = {0}, segmented = {0};
     alea_transport_failure_t failure = {0};
@@ -5832,8 +6033,22 @@ TEST(fixed_neutron_transport_scattering_replays_across_distance_limits) {
     ASSERT_EQ(direct.leaked, segmented.leaked);
     ASSERT_EQ(direct.absorbed + direct.leaked, options.histories);
     ASSERT_NEAR(direct.track_length[0], segmented.track_length[0], 1e-7);
+    double leakage_score = 0;
+    for (size_t i = 0; i < 2; ++i) {
+        alea_tally_view_t direct_view, segmented_view;
+        ASSERT_EQ(alea_tally_results_view(direct.tallies, i, &direct_view),
+                  ALEA_OK);
+        ASSERT_EQ(alea_tally_results_view(segmented.tallies, i, &segmented_view),
+                  ALEA_OK);
+        ASSERT_TRUE(direct_view.sum[0] > 0);
+        ASSERT_NEAR(direct_view.sum[0], segmented_view.sum[0], 1e-12);
+        ASSERT_NEAR(direct_view.sum[0], direct_view.sum_squared[0], 1e-12);
+        leakage_score += direct_view.sum[0];
+    }
+    ASSERT_NEAR(leakage_score, (double)direct.leaked, 1e-12);
     alea_transport_result_free(&direct);
     alea_transport_result_free(&segmented);
+    alea_tally_plan_free(plan);
     alea_nuc_cell_bindings_free(binding);
     alea_destroy(sys);
     alea_nuc_xsdir_free(xsdir);

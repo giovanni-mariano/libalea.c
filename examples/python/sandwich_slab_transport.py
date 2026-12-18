@@ -6,10 +6,15 @@
 """Compare transport through vacuum/Fe/vacuum/Al/vacuum/Fe/vacuum slabs.
 
 The 14.1 MeV pencil beam starts at x=-0.5 cm and travels along +x. Positive
-MCNP densities are atomic densities in atoms/barn-cm. The narrow energy tally
-selects the uncollided component: a neutron collision changes its energy
-almost surely. The last 1 cm void slab measures uncollided transmission;
-the full-energy tally also reports all scattered contributions.
+MCNP densities are atomic densities in atoms/barn-cm. The narrow energy window
+approximates uncollided cell track length by selecting neutrons at the source
+energy. Collided neutrons can still fall in this window. The full-energy cell
+tally includes tracks at all energies. Cell track lengths are in cm per
+source neutron.
+
+A radius-2 cm disk at x=6.5 cm faces upstream and scores neutron crossings
+in the last void slab. Collision history classifies each crossing. The
+disk current is in weighted crossings per source neutron.
 
 Run with a neutron ACE directory containing FENDL-3.2c 26056.32c and
 13027.32c:
@@ -105,8 +110,17 @@ def main() -> None:
         "energy": ENERGY,
     }
     full = {"domain": "cell", "score": "track_length", "particle": "neutron"}
-    uncollided = {**full, "energy_min": ENERGY,
-                  "energy_max": float(np.nextafter(ENERGY, math.inf))}
+    energy_window = {**full, "energy_min": ENERGY,
+                     "energy_max": float(np.nextafter(ENERGY, math.inf))}
+    disk = {
+        "domain": "surface", "score": "surface_current", "shape": "disk",
+        "particle": "neutron", "center": [6.5, 0, 0], "normal": [-1, 0, 0],
+        "radius": 2.0,
+    }
+    disk_tallies = [
+        {**disk, "history": history}
+        for history in ("all", "uncollided", "collided")
+    ]
     config = {"histories": args.histories, "seed": args.seed, "source": source}
 
     # With every material removed, exact cell paths are the slab thicknesses.
@@ -119,25 +133,46 @@ def main() -> None:
         np.testing.assert_allclose(void_cells[cell][0], width, rtol=0, atol=1e-10)
     print("Void geometry: all seven slab track lengths match their exact widths.")
 
-    result = pyalea.transport_run(pyalea.load_mcnp_string(geometry(True)), xsdir,
-                                   {**config, "tallies": [uncollided, full]})
+    result = pyalea.transport_run(
+        pyalea.load_mcnp_string(geometry(True)), xsdir,
+        {**config, "tallies": [energy_window, full, *disk_tallies]},
+    )
     expected, transmission = analytic_uncollided(sigmas)
-    first_flight = tally_cells(result, 0)
+    windowed = tally_cells(result, 0)
     all_flights = tally_cells(result, 1)
     print(f"Macroscopic total XS: Fe-56 {sigmas['fe']:.8f} cm^-1, "
           f"Al-27 {sigmas['al']:.8f} cm^-1")
     print(f"Analytic uncollided transmission after the sandwich: {transmission:.6f}")
-    print("cell  material  analytic    sampled +/- stderr  all-energy track length")
+    print("Cell track length (cm per source neutron)")
+    print("cell  material  analytic    energy window +/- SE   all energies")
     for cell, _, material in LAYERS:
-        mean, error = first_flight[cell]
+        mean, error = windowed[cell]
         if not math.isfinite(mean) or not math.isfinite(error):
             raise RuntimeError(f"non-finite tally in cell {cell}")
         if abs(mean - expected[cell]) > 5 * error + 1e-3:
             raise RuntimeError(f"cell {cell} differs from analytic attenuation by >5 stderr")
         print(f"{cell:4d}  {(material or 'void'):>8}  {expected[cell]:8.5f}  "
               f"{mean:8.5f} +/- {error:.5f}     {all_flights[cell][0]:8.5f}")
-    print(f"Uncollided transmission in the downstream 1 cm void detector: "
-          f"{first_flight[7][0]:.6f} +/- {first_flight[7][1]:.6f}")
+    print(f"Downstream cell track length in the narrow energy window: "
+          f"{windowed[7][0]:.6f} +/- {windowed[7][1]:.6f} cm per source neutron")
+
+    currents = {
+        tally["history"]: (float(tally["mean"][0]), float(tally["standard_error"][0]))
+        for tally in result["tallies"][2:]
+    }
+    np.testing.assert_allclose(
+        currents["all"][0], currents["uncollided"][0] + currents["collided"][0],
+        rtol=1e-12, atol=1e-14,
+    )
+    # Each surviving pencil-beam neutron crosses the disk once, so the
+    # uncollided tally has Bernoulli variance at the analytic transmission.
+    transmission_se = math.sqrt(transmission * (1 - transmission) / args.histories)
+    np.testing.assert_allclose(
+        currents["uncollided"][0], transmission, rtol=0, atol=5 * transmission_se + 1e-3,
+    )
+    print("Downstream disk current (weighted crossings per source neutron, mean +/- SE)")
+    for history, (mean, error) in currents.items():
+        print(f"  {history:>10}: {mean:.6f} +/- {error:.6f}")
     print(f"PASS: {args.histories} histories, {result['collisions']} collisions, "
           f"{result['leaked']} leaked particles")
 

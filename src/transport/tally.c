@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "tally_internal.h"
+#include "surface_crossing.h"
 #include "core/alea_system.h"
 #include "core/alea_cell.h"
 #include <math.h>
@@ -11,6 +12,7 @@
 
 typedef struct {
     alea_tally_spec_t spec;
+    alea_tally_surface_t surface;
     size_t bin_count;
     size_t spatial_bin_count;
     size_t cell_count;
@@ -27,11 +29,13 @@ struct alea_tally_plan {
     int has_track_scores;
     int has_collision_scores;
     int has_deposition_scores;
+    int has_surface_scores;
     int needs_target;
 };
 
 typedef struct {
     alea_tally_view_t view;
+    alea_tally_surface_t surface;
     double* sum;
     double* sum_squared;
     double* values;
@@ -60,10 +64,41 @@ static size_t find_id(const int* ids, size_t count, int id) {
     return lo < count && ids[lo] == id ? lo : SIZE_MAX;
 }
 
+static double* copy_doubles(const double* values, size_t count) {
+    double* copy = malloc(count * sizeof(*copy));
+    if (copy) memcpy(copy, values, count * sizeof(*copy));
+    return copy;
+}
+
+static void surface_free(alea_tally_surface_t* surface) {
+    free((void*)surface->mu_edges);
+    free((void*)surface->response);
+}
+
+/* Array lengths were checked at registration. The caller owns any arrays
+ * copied before an allocation failure. */
+static alea_error_t surface_copy(alea_tally_surface_t* destination,
+    const alea_tally_surface_t* source, size_t groups) {
+    *destination = *source;
+    destination->mu_edges = NULL;
+    destination->response = NULL;
+    if (source->mu_edges) {
+        destination->mu_edges = copy_doubles(source->mu_edges,
+                                             source->mu_bin_count + 1);
+        if (!destination->mu_edges) return ALEA_ERR_OUT_OF_MEMORY;
+    }
+    if (source->response) {
+        destination->response = copy_doubles(source->response, groups);
+        if (!destination->response) return ALEA_ERR_OUT_OF_MEMORY;
+    }
+    return ALEA_OK;
+}
+
 static void definition_free(tally_definition_t* definition) {
     free(definition->ids);
     free(definition->cell_to_bin);
     free((void*)definition->spec.energy_edges);
+    surface_free(&definition->surface);
     memset(definition, 0, sizeof(*definition));
 }
 
@@ -102,6 +137,10 @@ int alea_tally_plan_has_deposition_scores(const alea_tally_plan_t* plan) {
     return plan && plan->has_deposition_scores;
 }
 
+int alea_tally_plan_has_surface_scores(const alea_tally_plan_t* plan) {
+    return plan && plan->has_surface_scores;
+}
+
 int alea_tally_plan_needs_target(const alea_tally_plan_t* plan) {
     return plan && plan->needs_target;
 }
@@ -110,16 +149,54 @@ size_t alea_tally_plan_count(const alea_tally_plan_t* plan) {
     return plan ? plan->count : 0;
 }
 
-alea_error_t alea_tally_plan_add(alea_tally_plan_t* plan,
-    const alea_tally_spec_t* spec, size_t* index) {
+static alea_error_t define_surface(tally_definition_t* definition,
+    const alea_system_t* system, const alea_tally_surface_t* surface) {
+    size_t energy_groups = definition->spec.energy_group_count;
+    if (surface->history < ALEA_TALLY_ANY_HISTORY ||
+        surface->history > ALEA_TALLY_COLLIDED ||
+        !isfinite(surface->mu_min) || surface->mu_min < 0.0 ||
+        surface->mu_min > 1.0 ||
+        ((surface->mu_bin_count != 0) != (surface->mu_edges != NULL)) ||
+        (surface->response && !energy_groups))
+        return ALEA_ERR_INVALID_ARG;
+    if (surface->mu_bin_count >= SIZE_MAX / sizeof(double))
+        return ALEA_ERR_OVERFLOW;
+    size_t bins = surface->mu_bin_count ? surface->mu_bin_count : 1;
+    size_t groups = energy_groups ? energy_groups : 1;
+    if (bins > SIZE_MAX / sizeof(double) / groups ||
+        bins > SIZE_MAX / sizeof(size_t) / groups)
+        return ALEA_ERR_OVERFLOW;
+    for (size_t i = 0; surface->mu_edges && i <= surface->mu_bin_count; ++i) {
+        double edge = surface->mu_edges[i];
+        if (!isfinite(edge) || edge < 0.0 || edge > 1.0 ||
+            (i && edge <= surface->mu_edges[i - 1]))
+            return ALEA_ERR_INVALID_ARG;
+    }
+    for (size_t i = 0; surface->response && i < energy_groups; ++i) {
+        if (!isfinite(surface->response[i]) || surface->response[i] < 0.0)
+            return ALEA_ERR_INVALID_ARG;
+    }
+    alea_tally_surface_t prepared = *surface;
+    alea_error_t err = alea_surface_prepare(system, &prepared);
+    if (err != ALEA_OK) return err;
+    definition->bin_count = bins;
+    return surface_copy(&definition->surface, &prepared, energy_groups);
+}
+
+static alea_error_t tally_plan_add(alea_tally_plan_t* plan,
+    const alea_tally_spec_t* spec, const alea_tally_surface_t* surface,
+    size_t* index) {
     if (!plan || !spec) return ALEA_ERR_NULL_ARG;
     if (!alea_tally_plan_matches_geometry(plan, plan->system))
         return ALEA_ERR_INVALID_STATE;
-    if (spec->score < ALEA_TALLY_TRACK_LENGTH ||
-        spec->score > ALEA_TALLY_LOCAL_DEPOSITION ||
-        spec->domain < ALEA_TALLY_CELL ||
-        spec->domain > ALEA_TALLY_CARTESIAN_MESH ||
-        (spec->particle_mask & ~(ALEA_TALLY_NEUTRON | ALEA_TALLY_PHOTON)) ||
+    if (surface ? spec->score != ALEA_TALLY_SURFACE_CURRENT ||
+                  spec->domain != ALEA_TALLY_SURFACE :
+                  spec->score < ALEA_TALLY_TRACK_LENGTH ||
+                  spec->score > ALEA_TALLY_LOCAL_DEPOSITION ||
+                  spec->domain < ALEA_TALLY_CELL ||
+                  spec->domain > ALEA_TALLY_CARTESIAN_MESH)
+        return ALEA_ERR_INVALID_ARG;
+    if ((spec->particle_mask & ~(ALEA_TALLY_NEUTRON | ALEA_TALLY_PHOTON)) ||
         !isfinite(spec->energy_min) || !isfinite(spec->energy_max) ||
         spec->energy_min < 0.0 || spec->energy_max < 0.0 ||
         ((spec->energy_min != 0.0 || spec->energy_max != 0.0) &&
@@ -136,8 +213,11 @@ alea_error_t alea_tally_plan_add(alea_tally_plan_t* plan,
          spec->score != ALEA_TALLY_REACTION_RATE &&
          spec->score != ALEA_TALLY_LOCAL_DEPOSITION &&
          spec->reaction_mt != 0) ||
-        (spec->score == ALEA_TALLY_TRACK_LENGTH && spec->nuclide_zaid != 0))
+        ((spec->score == ALEA_TALLY_TRACK_LENGTH || surface) &&
+         spec->nuclide_zaid != 0))
         return ALEA_ERR_INVALID_ARG;
+    if (spec->energy_group_count >= SIZE_MAX / sizeof(double))
+        return ALEA_ERR_OVERFLOW;
     for (size_t group = 0; spec->energy_group_count > 0 &&
                            group <= spec->energy_group_count; ++group) {
         double edge = spec->energy_edges[group];
@@ -150,7 +230,13 @@ alea_error_t alea_tally_plan_add(alea_tally_plan_t* plan,
     candidate.spec.energy_edges = NULL;
     const size_t cell_count = plan->system->cells.count;
     candidate.cell_count = cell_count;
-    if (spec->domain == ALEA_TALLY_CARTESIAN_MESH) {
+    if (surface) {
+        alea_error_t err = define_surface(&candidate, plan->system, surface);
+        if (err != ALEA_OK) {
+            definition_free(&candidate);
+            return err;
+        }
+    } else if (spec->domain == ALEA_TALLY_CARTESIAN_MESH) {
         candidate.bin_count = 1;
         for (int axis = 0; axis < 3; ++axis) {
             uint32_t n = spec->dimensions[axis];
@@ -193,19 +279,16 @@ alea_error_t alea_tally_plan_add(alea_tally_plan_t* plan,
     }
     candidate.spatial_bin_count = candidate.bin_count;
     if (spec->energy_group_count > 0) {
-        if (spec->energy_group_count + 1 > SIZE_MAX / sizeof(double) ||
-            candidate.bin_count > SIZE_MAX / spec->energy_group_count) {
+        if (candidate.bin_count > SIZE_MAX / spec->energy_group_count) {
             definition_free(&candidate);
             return ALEA_ERR_OVERFLOW;
         }
-        double* edges = malloc((spec->energy_group_count + 1) *
-                               sizeof(double));
+        double* edges = copy_doubles(spec->energy_edges,
+                                     spec->energy_group_count + 1);
         if (!edges) {
             definition_free(&candidate);
             return ALEA_ERR_OUT_OF_MEMORY;
         }
-        memcpy(edges, spec->energy_edges,
-               (spec->energy_group_count + 1) * sizeof(double));
         candidate.spec.energy_edges = edges;
         candidate.bin_count *= spec->energy_group_count;
     }
@@ -235,11 +318,25 @@ alea_error_t alea_tally_plan_add(alea_tally_plan_t* plan,
         spec->score == ALEA_TALLY_HEATING) plan->has_track_scores = 1;
     else if (spec->score == ALEA_TALLY_LOCAL_DEPOSITION)
         plan->has_deposition_scores = 1;
+    else if (surface)
+        plan->has_surface_scores = 1;
     else plan->has_collision_scores = 1;
     if (spec->nuclide_zaid && spec->score != ALEA_TALLY_REACTION_RATE &&
         spec->score != ALEA_TALLY_HEATING)
         plan->needs_target = 1;
     return ALEA_OK;
+}
+
+alea_error_t alea_tally_plan_add(alea_tally_plan_t* plan,
+    const alea_tally_spec_t* spec, size_t* index) {
+    return tally_plan_add(plan, spec, NULL, index);
+}
+
+alea_error_t alea_tally_plan_add_surface(alea_tally_plan_t* plan,
+    const alea_tally_spec_t* spec, const alea_tally_surface_t* surface,
+    size_t* index) {
+    if (!surface) return ALEA_ERR_NULL_ARG;
+    return tally_plan_add(plan, spec, surface, index);
 }
 
 void alea_tally_results_free(alea_tally_results_t* results) {
@@ -248,6 +345,7 @@ void alea_tally_results_free(alea_tally_results_t* results) {
         tally_accumulator_t* tally = &results->tallies[i];
         free((void*)tally->view.bin_ids);
         free((void*)tally->view.energy_edges);
+        surface_free(&tally->surface);
         free(tally->sum);
         free(tally->sum_squared);
         free(tally->values);
@@ -306,16 +404,17 @@ alea_tally_results_t* alea_tally_results_create(
         }
         if (definition->spec.energy_group_count) {
             size_t edge_count = definition->spec.energy_group_count + 1;
-            double* edges = malloc(edge_count * sizeof(double));
-            if (edges) memcpy(edges, definition->spec.energy_edges,
-                              edge_count * sizeof(double));
-            tally->view.energy_edges = edges;
+            tally->view.energy_edges = copy_doubles(
+                definition->spec.energy_edges, edge_count);
         }
         if (!tally->sum || !tally->sum_squared || !tally->values ||
             !tally->used || !tally->touched ||
             (definition->ids && !tally->view.bin_ids) ||
             (definition->spec.energy_group_count &&
-             !tally->view.energy_edges)) {
+             !tally->view.energy_edges) ||
+            (definition->spec.domain == ALEA_TALLY_SURFACE &&
+             surface_copy(&tally->surface, &definition->surface,
+                          definition->spec.energy_group_count) != ALEA_OK)) {
             alea_tally_results_free(results);
             return NULL;
         }
@@ -332,6 +431,16 @@ alea_error_t alea_tally_results_view(const alea_tally_results_t* results,
     if (!results || !view) return ALEA_ERR_NULL_ARG;
     if (index >= results->count) return ALEA_ERR_INVALID_ARG;
     *view = results->tallies[index].view;
+    return ALEA_OK;
+}
+
+alea_error_t alea_tally_results_surface(const alea_tally_results_t* results,
+    size_t index, alea_tally_surface_t* surface) {
+    if (!results || !surface) return ALEA_ERR_NULL_ARG;
+    if (index >= results->count ||
+        results->tallies[index].view.domain != ALEA_TALLY_SURFACE)
+        return ALEA_ERR_INVALID_ARG;
+    *surface = results->tallies[index].surface;
     return ALEA_OK;
 }
 
@@ -369,19 +478,25 @@ static alea_error_t add_score(tally_accumulator_t* tally,
     return isfinite(tally->values[bin]) ? ALEA_OK : ALEA_ERR_OVERFLOW;
 }
 
-static size_t energy_bin(const tally_definition_t* definition,
-                         double energy) {
-    size_t groups = definition->spec.energy_group_count;
-    if (!groups) return 0;
-    const double* edges = definition->spec.energy_edges;
-    if (energy < edges[0] || energy >= edges[groups]) return SIZE_MAX;
-    size_t lo = 0, hi = groups;
+static size_t axis_bin(const double* edges, size_t count, double value,
+                       int include_upper_edge) {
+    if (!count) return 0;
+    if (value < edges[0] || value > edges[count]) return SIZE_MAX;
+    if (value == edges[count])
+        return include_upper_edge ? count - 1 : SIZE_MAX;
+    size_t lo = 0, hi = count;
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
-        if (energy < edges[mid + 1]) hi = mid;
+        if (value < edges[mid + 1]) hi = mid;
         else lo = mid + 1;
     }
     return lo;
+}
+
+static size_t energy_bin(const tally_definition_t* definition,
+                         double energy) {
+    return axis_bin(definition->spec.energy_edges,
+                    definition->spec.energy_group_count, energy, 0);
 }
 
 static alea_error_t score_mesh(tally_accumulator_t* tally,
@@ -536,10 +651,8 @@ alea_error_t alea_tally_record_collision(alea_tally_results_t* results,
         return ALEA_ERR_INVALID_ARG;
     for (size_t i = 0; i < plan->count; ++i) {
         const tally_definition_t* definition = &plan->definitions[i];
-        if (definition->spec.score == ALEA_TALLY_TRACK_LENGTH ||
-            definition->spec.score == ALEA_TALLY_REACTION_RATE ||
-            definition->spec.score == ALEA_TALLY_HEATING ||
-            definition->spec.score == ALEA_TALLY_LOCAL_DEPOSITION ||
+        if ((definition->spec.score != ALEA_TALLY_COLLISION &&
+             definition->spec.score != ALEA_TALLY_REACTION_EVENT) ||
             !filter_accepts(&definition->spec, location, energy, time,
                             particle_mask, reaction_mt,
                             nuclide_zaid)) continue;
@@ -572,6 +685,50 @@ alea_error_t alea_tally_record_deposition(alea_tally_results_t* results,
         alea_error_t err = score_location(&results->tallies[i], definition,
             location, position, NULL, 0.0, weight * deposited_energy,
             group * definition->spatial_bin_count);
+        if (err != ALEA_OK) return err;
+    }
+    return ALEA_OK;
+}
+
+alea_error_t alea_tally_record_surfaces(alea_tally_results_t* results,
+    const alea_tally_plan_t* plan, const alea_nav_location_t* location,
+    const double start[3], const double direction[3],
+    const alea_nav_event_t* event, double weight, double energy, double time,
+    double speed, uint32_t particle_mask, int collided) {
+    if (!results || !plan || !location || !start || !direction || !event)
+        return ALEA_ERR_NULL_ARG;
+    if (!isfinite(event->distance) || event->distance < 0.0 ||
+        !isfinite(weight) || !isfinite(energy) || !isfinite(time) ||
+        !isfinite(speed) || speed <= 0.0) return ALEA_ERR_INVALID_ARG;
+    if (event->distance == 0.0) return ALEA_OK;
+    for (size_t i = 0; i < plan->count; ++i) {
+        const tally_definition_t* definition = &plan->definitions[i];
+        if (definition->spec.domain != ALEA_TALLY_SURFACE) continue;
+        const alea_tally_surface_t* surface = &definition->surface;
+        if ((surface->history == ALEA_TALLY_UNCOLLIDED && collided) ||
+            (surface->history == ALEA_TALLY_COLLIDED && !collided)) continue;
+        size_t group = energy_bin(definition, energy);
+        if (group == SIZE_MAX) continue;
+
+        double distance, mu;
+        alea_error_t err = alea_surface_hit(surface, start, direction, event,
+                                            &distance, &mu);
+        if (err != ALEA_OK) return err;
+        if (distance == 0.0) continue;
+        if (!isfinite(mu)) return ALEA_ERR_INVALID_STATE;
+        /* The dot product of unit vectors can round above 1. */
+        mu = fmin(mu, 1.0);
+        if (mu < surface->mu_min) continue;
+        size_t mu_bin = axis_bin(surface->mu_edges, surface->mu_bin_count, mu, 1);
+        if (mu_bin == SIZE_MAX) continue;
+
+        double hit_time = time + distance / speed;
+        if (!isfinite(hit_time)) return ALEA_ERR_OVERFLOW;
+        if (!filter_accepts(&definition->spec, location, energy, hit_time,
+                            particle_mask, 0, 0)) continue;
+        double response = surface->response ? surface->response[group] : 1.0;
+        size_t bin = group * definition->spatial_bin_count + mu_bin;
+        err = add_score(&results->tallies[i], bin, weight * response);
         if (err != ALEA_OK) return err;
     }
     return ALEA_OK;

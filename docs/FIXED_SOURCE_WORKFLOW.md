@@ -40,13 +40,14 @@ computes its macroscopic total cross section as atomic density times the ACE
 total cross section. If the survival probability on entry is `S`, the
 uncollided track length is `S * (1 - exp(-Sigma*d)) / Sigma`; a void slab gives
 `S*d`. The final survival probability is `exp(-sum(Sigma*d))`, equal to the
-uncollided track length in the downstream 1 cm detector. A narrow source-energy
-filter selects this first-flight contribution because collisions almost surely
-change the neutron energy. The script first checks exact slab lengths with all
-materials replaced by void, then checks each material-run tally within five
-reported standard errors of the analytic result. It also prints the unfiltered
-track length, which includes scattered neutrons and has no simple exponential
-formula. The default run uses 20,000 source histories and a fixed seed.
+expected uncollided track length in cm in the downstream 1 cm detector.
+For cell tracks a narrow source-energy window approximates the first
+flight. The script also places a disk of radius 2 cm at x = 6.5 cm.
+The disk uses collision history to separate uncollided and collided
+neutrons, even if a collision leaves the energy unchanged. It checks
+the uncollided current against the survival probability and verifies
+that the two components sum to the total crossing score. The default
+run uses 20,000 source histories and a fixed seed.
 
 For lower-energy neutron transport in the unresolved-resonance range, run
 [`examples/python/urr_u238_transport.py`](https://github.com/giovanni-mariano/libalea.c/blob/main/examples/python/urr_u238_transport.py)
@@ -265,7 +266,7 @@ print(result.tallies[1].mean[1])
 For a repeated point source, use `space = {type = "point", position = {0,0,0}}`
 and `angle = {type = "monodirectional", direction = {1,0,0}}` in Lua (or the
 equivalent Python dictionaries). Omitted `particle` defaults to `neutron`.
-Tally `score` accepts `track_length`, `collision`,
+In both languages the volume tally `score` accepts `track_length`, `collision`,
 `reaction_event`, `reaction_rate`, `heating`, and `local_deposition`;
 `domain` accepts `cell`, `universe`, and `mesh`. Mesh tallies need `lower`,
 `upper`, and `dimensions` arrays of length three. Optional tally filters are
@@ -277,6 +278,10 @@ zero disables its user-sized proximity window. It applies only when competing
 hierarchy crossings are already proven aliases of the same world surface.
 It does not merge distinct close surfaces or define a minimum material-layer
 thickness. Custom source callbacks remain available through C.
+
+C and Python also support [surface current](TRANSPORT_TALLIES.md#surface-current)
+on virtual planes, finite apertures and physical boundaries. Use
+`score="surface_current"` with `domain="surface"` in Python.
 
 The geometry needs a vacuum boundary around its transport domain. If MCNP
 graveyard conversion does not mark that boundary, pass
@@ -319,7 +324,7 @@ deposition.
 
 The current driver supports fixed-source neutron/photon transport, sampled
 secondaries, vacuum, specular-reflective, white, and translational periodic
-plane boundaries, plus cell/mesh/terminal-universe tallies and neutron URR
+plane boundaries, plus cell/mesh/terminal-universe and surface tallies and neutron URR
 probability-table sampling. Periodic boundaries require a distinct parallel
 plane partner at the root geometry level. Rotational periodic mappings and
 criticality eigenvalue calculations remain unsupported.

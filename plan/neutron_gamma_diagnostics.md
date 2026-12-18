@@ -358,6 +358,10 @@ Use common group data to isolate transport error. Then proceed in this order.
     Compact reduces each angular field from 5400 to 3150 doubles per
     region. The forward and adjoint checks include Green functions,
     source folds, contributions, currents and surface crossings.
+31. D041a adds [surface current tallies](../docs/TRANSPORT_TALLIES.md#surface-current)
+    to forward Monte Carlo. Check angular acceptance, energy response,
+    collision ancestry and per-history statistics before using these
+    estimators for a continuous-energy camera reference.
 
 The continuous-energy comparison remains necessary to quantify errors from
 the energy groups and reaction data. Full-machine geometry support and

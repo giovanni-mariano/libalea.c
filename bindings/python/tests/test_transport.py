@@ -66,6 +66,240 @@ def test_fixed_source_and_tallies(tmp_path, particle):
         np.testing.assert_array_equal(first["mean"], second["mean"])
 
 
+PLANE_CURRENT = {
+    "score": "surface_current", "domain": "surface", "shape": "plane",
+    "center": [1, 0, 0], "normal": [-2, 0, 0],
+}
+
+
+@pytest.fixture
+def surface_transport(tmp_path):
+    xsdir_path = tmp_path / "xsdir"
+    xsdir_path.write_text(
+        "directory\n1001.80c 1.0 dummy.ace 0 1 1 1 0 0 2.5301e-8\n"
+    )
+    xsdir = pyalea.XsDir(str(xsdir_path))
+
+    def run(tallies, *, geometry=GEOMETRY, reflective=(), **options):
+        system = pyalea.load_mcnp_string(geometry)
+        for surface_id in reflective:
+            system.surface_set_boundary(surface_id, "reflective")
+        return pyalea.transport_run(system, xsdir, {
+            "histories": 4,
+            "boundary_distance_tolerance": 0.0,
+            "source": {"particle": "photon", "energy": 2.0,
+                       "space": {"type": "point", "position": [0, 0, 0]},
+                       "angle": {"type": "monodirectional", "direction": [1, 0, 0]}},
+            "tallies": tallies,
+            **options,
+        })
+
+    return run
+
+
+@pytest.mark.parametrize("species,other", [("neutron", "photon"), ("photon", "neutron")])
+def test_surface_current_energy_mu_response_and_species(surface_transport, species, other):
+    energy_edges = np.array([0.0, 2.0, 3.0])
+    mu_edges = np.array([0.0, 0.5, 1.0])
+    response = np.array([0.25, 3.0])
+    source = {"particle": species, "energy": 2.0, "weight": 2.0,
+              "space": {"type": "point", "position": [0, 0, 0]},
+              "angle": {"type": "monodirectional", "direction": [3, 4, 0]}}
+    tally = {**PLANE_CURRENT, "particle": species, "history": "uncollided",
+             "mu_min": 0.5, "energy_edges": energy_edges,
+             "mu_edges": mu_edges, "response": response}
+    weighted, wrong_species, outgoing, start, upper_energy, mu_excluded = surface_transport([
+        tally,
+        {**tally, "particle": other},
+        {**tally, "normal": [2, 0, 0]},
+        {**tally, "center": [0, 0, 0]},
+        {**tally, "energy_edges": [0, 1, 2]},
+        {**tally, "mu_min": 0.75},
+    ], source=source)["tallies"]
+    assert weighted["score"] == "surface_current"
+    assert weighted["domain"] == "surface"
+    assert weighted["shape"] == "plane"
+    assert weighted["history"] == "uncollided"
+    assert weighted["particle"] == species
+    assert weighted["mu_min"] == 0.5
+    assert weighted["mu_bin_count"] == 2
+    assert weighted["energy_group_count"] == 2
+    assert weighted["spatial_bin_count"] == 2
+    assert weighted["bin_count"] == 4
+    assert weighted["bin_ids"] is None
+    assert weighted["center"] == (1, 0, 0)
+    assert weighted["normal"] == (-1, 0, 0)
+    for key, original, expected in [
+        ("energy_edges", energy_edges, [0, 2, 3]),
+        ("mu_edges", mu_edges, [0, 0.5, 1]),
+        ("response", response, [0.25, 3]),
+    ]:
+        original[:] = -1
+        assert weighted[key].flags.owndata
+        np.testing.assert_array_equal(weighted[key], expected)
+    np.testing.assert_array_equal(weighted["sum"], [0, 0, 0, 24])
+    np.testing.assert_array_equal(weighted["sum_squared"], [0, 0, 0, 144])
+    np.testing.assert_array_equal(weighted["mean"], [0, 0, 0, 6])
+    np.testing.assert_array_equal(weighted["standard_error"], np.zeros(4))
+    for missed in (wrong_species, outgoing, start, upper_energy, mu_excluded):
+        np.testing.assert_array_equal(missed["mean"], np.zeros(4))
+
+
+def test_surface_current_patch_edges_and_single_history(surface_transport):
+    disk = {**PLANE_CURRENT, "shape": "disk", "center": [1, 0.5, 0], "radius": 0.5}
+    rectangle = {**PLANE_CURRENT, "shape": "rectangle", "center": [1, 0.5, 0.25],
+                 "axis_u": [3, 2, 0], "half_width": 0.5, "half_height": 0.25}
+    tallies = surface_transport([
+        disk,
+        {**disk, "radius": 0.49},
+        rectangle,
+        {**rectangle, "half_height": 0.24},
+        {**PLANE_CURRENT, "mu_min": 1, "mu_edges": [0, 0.5, 1]},
+        {**PLANE_CURRENT, "mu_edges": [0, 0.5, 0.9]},
+        {"score": "track_length"},
+    ], histories=1)["tallies"]
+    np.testing.assert_array_equal(
+        [t["mean"][0] for t in tallies[:4]], [1, 0, 1, 0]
+    )
+    assert tallies[0]["radius"] == 0.5
+    assert tallies[0]["history"] == "all"
+    assert tallies[0]["mu_edges"] is None
+    assert tallies[0]["response"] is None
+    assert tallies[0]["mu_bin_count"] == 0
+    assert tallies[0]["spatial_bin_count"] == 1
+    assert tallies[2]["axis_u"] == (0, 1, 0)
+    assert tallies[2]["half_width"] == 0.5
+    assert tallies[2]["half_height"] == 0.25
+    np.testing.assert_array_equal(tallies[4]["mean"], [0, 1])
+    np.testing.assert_array_equal(tallies[5]["mean"], [0, 0])
+    assert all(np.isnan(t["standard_error"]).all() for t in tallies[:6])
+    np.testing.assert_array_equal(tallies[6]["standard_error"], [0, 0])
+
+
+def test_surface_current_disk_solid_angle_and_uncertainty(surface_transport):
+    source = pyalea.Source({
+        "particle": "photon", "energy": 2, "weight": 2,
+        "space": {"type": "point", "position": [0, 0, 0]},
+        "angle": {"type": "isotropic"},
+    })
+    histories = 4096
+    seed = 41
+    distance = 1.0
+    radius = 0.75
+    cutoff = distance / np.hypot(distance, radius)
+    directions = pyalea.sample_source(source, histories, seed)["direction"]
+    events = 2.0 * (directions[:, 0] >= cutoff)
+    tally, = surface_transport(
+        [{**PLANE_CURRENT, "shape": "disk", "radius": radius}],
+        histories=histories, seed=seed, source=source,
+    )["tallies"]
+    assert tally["sum"][0] == events.sum()
+    assert tally["sum_squared"][0] == np.square(events).sum()
+    assert tally["mean"][0] == events.mean()
+    assert tally["standard_error"][0] == pytest.approx(events.std(ddof=1) / np.sqrt(histories))
+    probability = (1 - cutoff) / 2
+    error = 2 * np.sqrt(probability * (1 - probability) / histories)
+    assert tally["mean"][0] == pytest.approx(2 * probability, abs=5 * error)
+
+
+def test_surface_current_boundary_and_reflection(surface_transport):
+    geometry = """Void with internal interface and mirror
+1 0 -1 -3
+2 0 1 -2 -3
+3 0 2 -3
+99 0 3 imp:n=0 imp:p=0
+
+1 px 0.5
+2 px 1
+3 so 2
+"""
+    boundary = {"score": "surface_current", "domain": "surface", "shape": "boundary",
+                "surface_id": 1, "history": "uncollided", "mu_min": 1}
+    plane = {**PLANE_CURRENT, "center": [0.5, 0, 0]}
+    result = surface_transport([
+        boundary,
+        {**boundary, "surface_id": 2},
+        {**boundary, "surface_id": 3},
+        {**boundary, "history": "collided"},
+        {**boundary, "time_min": 1e-11, "time_max": 2e-11, "material_id": -1},
+        {**boundary, "material_id": 1},
+        plane,
+        {**plane, "normal": [2, 0, 0]},
+    ], geometry=geometry, reflective=[2])
+    assert result["leaked"] == 4
+    assert result["reflections"] == 4
+    assert result["collisions"] == 0
+    tallies = result["tallies"]
+    assert tallies[0]["surface_id"] == 1
+    assert tallies[0]["shape"] == "boundary"
+    np.testing.assert_array_equal([t["mean"][0] for t in tallies], [2, 1, 1, 0, 1, 0, 1, 1])
+    assert tallies[0]["sum"][0] == 8
+    assert tallies[0]["sum_squared"][0] == 16
+    assert tallies[0]["standard_error"][0] == 0
+
+
+@pytest.mark.parametrize("updates,removed,message", [
+    ({}, "domain", "surface_current score requires surface domain"),
+    ({}, "score", "surface_current score requires surface domain"),
+    ({}, "shape", "requires shape"),
+    ({"shape": "sphere"}, None, "unknown shape"),
+    ({"history": "direct"}, None, "unknown history"),
+    ({}, "center", "missing center"),
+    ({}, "normal", "missing normal"),
+    ({"normal": [0, 0]}, None, "normal must have three elements"),
+    ({"normal": [0, 0, 0]}, None, "invalid surface tally"),
+    ({"center": [np.nan, 0, 0]}, None, "invalid surface tally"),
+    ({"shape": "disk"}, None, "missing radius"),
+    ({"shape": "disk", "radius": 0}, None, "invalid surface tally"),
+    ({"shape": "rectangle"}, None, "missing axis_u"),
+    ({"shape": "rectangle", "axis_u": [1, 0, 0],
+      "half_width": 1, "half_height": 2}, None, "invalid surface tally"),
+    ({"shape": "rectangle", "axis_u": [0, 1, 0],
+      "half_width": 1}, None, "missing half_height"),
+    ({"radius": 1}, None, "radius is incompatible"),
+    ({"surface_id": 1}, None, "surface_id is incompatible"),
+    ({"dimensions": [1, 1, 1]}, None, "dimensions is incompatible"),
+    ({"reaction_mt": 0}, None, "reaction_mt is incompatible"),
+    ({"nuclide_zaid": 1001}, None, "nuclide_zaid is incompatible"),
+    ({"mu_bin_count": 2}, None, "mu_bin_count is incompatible"),
+    ({"energy_group_count": 1}, None, "energy_group_count is incompatible"),
+    ({"mu_min": -0.1}, None, "invalid surface tally"),
+    ({"mu_min": np.nan}, None, "invalid surface tally"),
+    ({"mu_edges": [0]}, None, "mu_edges needs"),
+    ({"mu_edges": [0, 0.5, 0.5]}, None, "invalid surface tally"),
+    ({"mu_edges": [0, 1.1]}, None, "invalid surface tally"),
+    ({"energy_edges": [0, 3, 1]}, None, "invalid surface tally"),
+    ({"response": [1]}, None, "response requires one entry per energy group"),
+    ({"energy_edges": [0, 1, 3], "response": [1]}, None, "response requires"),
+    ({"energy_edges": [0, 3], "response": [1, 2]}, None, "response requires"),
+    ({"energy_edges": [0, 3], "response": [-1]}, None, "invalid surface tally"),
+    ({"energy_edges": [0, 3], "response": [np.inf]}, None, "invalid surface tally"),
+])
+def test_surface_current_validation(surface_transport, updates, removed, message):
+    tally = {**PLANE_CURRENT, **updates}
+    if removed:
+        del tally[removed]
+    with pytest.raises(ValueError, match=message):
+        surface_transport([tally])
+
+
+@pytest.mark.parametrize("extra, message", [
+    ({}, "missing surface_id"),
+    ({"surface_id": -1}, "surface_id must be a positive int"),
+    ({"surface_id": 1, "normal": [-1, 0, 0]}, "normal is incompatible"),
+])
+def test_surface_current_boundary_validation(surface_transport, extra, message):
+    with pytest.raises(ValueError, match=message):
+        surface_transport([
+            {"score": "surface_current", "domain": "surface", "shape": "boundary", **extra}
+        ])
+
+
+def test_non_surface_tally_rejects_surface_options(surface_transport):
+    with pytest.raises(ValueError, match="mu_min is incompatible"):
+        surface_transport([{"score": "track_length", "mu_min": 0.5}])
+
+
 def test_transport_recovery_is_opt_in(tmp_path):
     xsdir_path = tmp_path / "xsdir"
     xsdir_path.write_text("directory\n1001.80c 1.0 dummy.ace 0 1 1 1 0 0 2.5301e-8\n")

@@ -13,6 +13,7 @@ int alea_tally_plan_matches_geometry(const alea_tally_plan_t* plan,
 int alea_tally_plan_has_track_scores(const alea_tally_plan_t* plan);
 int alea_tally_plan_has_collision_scores(const alea_tally_plan_t* plan);
 int alea_tally_plan_has_deposition_scores(const alea_tally_plan_t* plan);
+int alea_tally_plan_has_surface_scores(const alea_tally_plan_t* plan);
 int alea_tally_plan_needs_target(const alea_tally_plan_t* plan);
 alea_tally_results_t* alea_tally_results_create(
     const alea_tally_plan_t* plan);
@@ -30,6 +31,11 @@ alea_error_t alea_tally_record_deposition(alea_tally_results_t* results,
     const double position[3], double weight, double energy, double time,
     uint32_t particle_mask, int reaction_mt, int nuclide_zaid,
     double deposited_energy);
+alea_error_t alea_tally_record_surfaces(alea_tally_results_t* results,
+    const alea_tally_plan_t* plan, const alea_nav_location_t* location,
+    const double start[3], const double direction[3],
+    const alea_nav_event_t* event, double weight, double energy, double time,
+    double speed, uint32_t particle_mask, int collided);
 alea_error_t alea_tally_commit_history(alea_tally_results_t* results);
 void alea_tally_results_finalize(alea_tally_results_t* results);
 

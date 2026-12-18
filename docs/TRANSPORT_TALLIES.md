@@ -24,6 +24,94 @@ options.tally_plan = plan;
  * alea_tally_results_view(result.tallies, 0, &view). */
 ```
 
+## Surface current
+
+A surface tally counts statistical weight crossing a detector. Each
+accepted crossing contributes the particle weight times the detector
+response, which defaults to one. The sampled tracks already account for
+projected area. Multiplying by another cosine or dividing by detector
+area would change the observable.
+
+For example, place a disk at x = 1 cm looking towards the origin. Score
+neutrons by incident energy and direction, with efficiencies of 0.2
+and 0.8 in the two energy groups. In Python, include the following
+dictionary in the `tallies` list passed to `pyalea.transport_run`.
+
+```python
+disk = dict(score="surface_current", domain="surface", shape="disk",
+            center=[1, 0, 0], normal=[-1, 0, 0], radius=1.0,
+            particle="neutron", history="all", mu_min=0.5,
+            mu_edges=[0.5, 0.9, 1.0], energy_edges=[0, 1, 20],
+            response=[0.2, 0.8])
+result = pyalea.transport_run(system, xsdir, dict(config, tallies=[disk]))
+# The axes are energy and incidence cosine.
+rates_per_source = result["tallies"][0]["mean"].reshape(2, 2)
+```
+
+In C, register the geometry and filters together on an existing plan.
+
+```c
+double energies[] = {0, 1, 20}, efficiency[] = {0.2, 0.8};
+double cosines[] = {0.5, 0.9, 1};
+alea_tally_spec_t filters = {
+    .domain = ALEA_TALLY_SURFACE, .score = ALEA_TALLY_SURFACE_CURRENT,
+    .particle_mask = ALEA_TALLY_NEUTRON,
+    .energy_edges = energies, .energy_group_count = 2
+};
+alea_tally_surface_t disk = {
+    .shape = ALEA_TALLY_DISK,
+    .center = {1, 0, 0}, .normal = {-1, 0, 0}, .radius = 1,
+    .mu_min = 0.5, .mu_edges = cosines, .mu_bin_count = 2,
+    .response = efficiency
+};
+size_t index;
+alea_error_t status = alea_tally_plan_add_surface(plan, &filters, &disk, &index);
+```
+
+After a successful run, use `alea_tally_results_view` for the scores and
+`alea_tally_results_surface` for the geometry and angle metadata. The
+plan copies the input arrays. The result owns the arrays in both views.
+
+| Python shape | C shape | Geometry in world coordinates (cm) |
+|---|---|---|
+| `plane` | `ALEA_TALLY_PLANE` | Infinite plane through `center` with scene-facing `normal` |
+| `disk` | `ALEA_TALLY_DISK` | Same plane with positive `radius` |
+| `rectangle` | `ALEA_TALLY_RECTANGLE` | Same plane with positive `half_width` along the projected `axis_u` and `half_height` along normal × u |
+| `boundary` | `ALEA_TALLY_BOUNDARY` | Positive `surface_id` reported by the geometry navigator |
+
+Virtual planes and apertures accept incoming flights only. With unit
+travel direction **d** and normalized normal **n**, the incidence cosine
+is μ = −**d** · **n** and must be positive. Reverse the normal to score
+the other direction. Aperture edges are included. A flight owns its end
+point and excludes its starting point, so a source on the plane gives
+no initial crossing.
+
+For a physical boundary the tally uses the absolute incidence cosine.
+It counts both directions, including incidence at leakage, reflection
+and periodic boundaries before the action. It follows the surface ID
+selected by the navigator, including repeated occurrences. It cannot
+score a buried surface that produces no navigation event.
+
+- `mu_min` is inclusive and defaults to zero. Optional increasing
+  `mu_edges` in [0, 1] define bins closed on the left. The final bin
+  also includes its upper edge so a normal ray can score at μ = 1.
+- `energy_edges` are increasing MeV values. Each group excludes its
+  upper endpoint. Optional `response` requires one finite nonnegative
+  coefficient per energy group. Cosine varies fastest in the output.
+  An omitted axis contributes one bin.
+- `history="uncollided"` selects the original particle before its first
+  collision. `"collided"` includes all descendants from birth and the
+  primary after a collision. `"all"` is the default. Boundary actions
+  leave the classification unchanged. The C equivalents are
+  `ALEA_TALLY_UNCOLLIDED`, `ALEA_TALLY_COLLIDED` and `ALEA_TALLY_ANY_HISTORY`.
+- Particle, incident material, energy and time filters apply at the hit.
+  Reaction and nuclide filters are unavailable for surface scores.
+
+Multiply the mean score by source strength in particles/s to get counts/s.
+For a combined uncertainty across bins, register another tally covering
+the desired range so repeated hits in one history remain correlated.
+Python returns NaN for a surface standard error with only one history.
+
 ## Tracking across a narrow gap or overlap
 
 Fixed-source and adjoint transport use sampled STRICT validation by default.
@@ -50,7 +138,7 @@ boundary events. Recovery counts describe crossings encountered by the
 selected navigator. Use interval coverage to inspect a whole flight for
 defects.
 
-The current scores are weighted track length in centimetres, weighted
+The volume scores are weighted track length in centimetres, weighted
 collision count, weighted sampled-reaction count, a track-length
 reaction-rate estimator, photon local deposition, and neutron heating. The neutron heating score adds
 `weight * distance * Σ_H`, where `Σ_H` is the macroscopic ACE heating response
@@ -83,7 +171,7 @@ response is a neutron-only estimate. Its relationship to transported photon
 deposition depends on how the ACE heating table was processed; do not add the
 two scores as a total-heating estimate without checking that convention.
 
-Spatial bins are either all terminal cells, all terminal universe IDs, or a
+Volume scores use all terminal cells, all terminal universe IDs, or a
 uniform Cartesian mesh in world coordinates. Cell bin order is geometry cell
 index and `bin_ids` gives the corresponding cell IDs. Universe IDs are sorted
 and repeated occurrences of a terminal universe contribute to one bin. Mesh

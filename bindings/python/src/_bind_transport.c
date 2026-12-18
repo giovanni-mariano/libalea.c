@@ -84,10 +84,12 @@ static PyObject* tr_ints(const int* data, size_t count) {
 
 static const char* const tr_scores[] = {
     "track_length", "collision", "reaction_event", "reaction_rate",
-    "heating", "local_deposition"
+    "heating", "local_deposition", "surface_current"
 };
-static const char* const tr_domains[] = {"cell", "universe", "mesh"};
+static const char* const tr_domains[] = {"cell", "universe", "mesh", "surface"};
 static const char* const tr_particles[] = {"neutron", "photon", "all"};
+static const char* const tr_surface_shapes[] = {"plane", "disk", "rectangle", "boundary"};
+static const char* const tr_surface_histories[] = {"all", "uncollided", "collided"};
 
 typedef struct {
     PyObject_HEAD
@@ -708,22 +710,159 @@ preview_fail:
     return NULL;
 }
 
+static int tr_tally_forbid(PyObject* item, const char* const* keys) {
+    for (; *keys; ++keys) {
+        if (PyDict_GetItemString(item, *keys)) {
+            PyErr_Format(PyExc_ValueError, "%s is incompatible with this tally", *keys);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int tr_tally_surface_geometry(PyObject* item, int shape) {
+    static const struct { const char* key; unsigned shapes; } geometry[] = {
+        {"center", (1u << ALEA_TALLY_PLANE) | (1u << ALEA_TALLY_DISK) |
+                   (1u << ALEA_TALLY_RECTANGLE)},
+        {"normal", (1u << ALEA_TALLY_PLANE) | (1u << ALEA_TALLY_DISK) |
+                   (1u << ALEA_TALLY_RECTANGLE)},
+        {"axis_u", 1u << ALEA_TALLY_RECTANGLE},
+        {"radius", 1u << ALEA_TALLY_DISK},
+        {"half_width", 1u << ALEA_TALLY_RECTANGLE},
+        {"half_height", 1u << ALEA_TALLY_RECTANGLE},
+        {"surface_id", 1u << ALEA_TALLY_BOUNDARY}
+    };
+    unsigned selected = shape < 0 ? 0u : (1u << shape);
+    for (size_t i = 0; i < sizeof(geometry) / sizeof(geometry[0]); ++i) {
+        int present = PyDict_GetItemString(item, geometry[i].key) != NULL;
+        int required = (geometry[i].shapes & selected) != 0;
+        if (present != required) {
+            PyErr_Format(PyExc_ValueError, required ? "missing %s" :
+                         "%s is incompatible with this tally", geometry[i].key);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int tr_tally_values(PyObject* item, const char* key,
+                           double** data, size_t* count) {
+    PyObject* raw = PyDict_GetItemString(item, key);
+    if (!raw) return 0;
+    PyObject* seq = PySequence_Fast(raw, "expected a tally value sequence");
+    if (!seq) return -1;
+    Py_ssize_t len = PySequence_Fast_GET_SIZE(seq);
+    double* values = PyMem_New(double, len);
+    if (!values) {
+        Py_DECREF(seq);
+        PyErr_NoMemory();
+        return -1;
+    }
+    for (Py_ssize_t i = 0; i < len; ++i) {
+        values[i] = PyFloat_AsDouble(PySequence_Fast_GET_ITEM(seq, i));
+        if (PyErr_Occurred()) {
+            PyMem_Free(values);
+            Py_DECREF(seq);
+            return -1;
+        }
+    }
+    Py_DECREF(seq);
+    *data = values;
+    *count = (size_t)len;
+    return 0;
+}
+
+static int tr_tally_surface(alea_tally_plan_t* plan, const alea_tally_spec_t* spec,
+                            PyObject* item) {
+    static const char* const incompatible[] = {
+        "lower", "upper", "dimensions", "reaction_mt", "nuclide_zaid",
+        "energy_group_count", "mu_bin_count", NULL
+    };
+    int shape = tr_name(item, "shape", tr_surface_shapes, 4, -1);
+    if (shape < 0) {
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "surface tally requires shape");
+        return -1;
+    }
+    int history = tr_name(item, "history", tr_surface_histories, 3, ALEA_TALLY_ANY_HISTORY);
+    if (history < 0 || tr_tally_forbid(item, incompatible) < 0 ||
+        tr_tally_surface_geometry(item, shape) < 0) return -1;
+
+    alea_tally_surface_t surface = {0};
+    surface.shape = (alea_tally_surface_shape_t)shape;
+    surface.history = (alea_tally_history_t)history;
+    if (surface.shape == ALEA_TALLY_BOUNDARY) {
+        long id = PyLong_AsLong(PyDict_GetItemString(item, "surface_id"));
+        if (PyErr_Occurred()) return -1;
+        if (id <= 0 || id > INT_MAX) {
+            PyErr_SetString(PyExc_ValueError, "surface_id must be a positive int");
+            return -1;
+        }
+        surface.surface_id = (int)id;
+    } else if (tr_vec3(item, "center", surface.center, 1) < 0 ||
+               tr_vec3(item, "normal", surface.normal, 1) < 0 ||
+               tr_vec3(item, "axis_u", surface.axis_u, 0) < 0 ||
+               tr_number(item, "radius", &surface.radius) < 0 ||
+               tr_number(item, "half_width", &surface.half_width) < 0 ||
+               tr_number(item, "half_height", &surface.half_height) < 0) {
+        return -1;
+    }
+    if (tr_number(item, "mu_min", &surface.mu_min) < 0) return -1;
+
+    double* mu_edges = NULL;
+    double* response = NULL;
+    size_t mu_count = 0;
+    size_t response_count = 0;
+    int status = -1;
+    if (tr_tally_values(item, "mu_edges", &mu_edges, &mu_count) < 0 ||
+        tr_tally_values(item, "response", &response, &response_count) < 0) goto done;
+    if (mu_edges && mu_count < 2) {
+        PyErr_SetString(PyExc_ValueError, "mu_edges needs at least two entries");
+        goto done;
+    }
+    if (response && (!spec->energy_group_count ||
+                     response_count != spec->energy_group_count)) {
+        PyErr_SetString(PyExc_ValueError, "response requires one entry per energy group");
+        goto done;
+    }
+    surface.mu_edges = mu_edges;
+    surface.mu_bin_count = mu_edges ? mu_count - 1 : 0;
+    surface.response = response;
+    alea_error_t err = alea_tally_plan_add_surface(plan, spec, &surface, NULL);
+    if (err == ALEA_OK) status = 0;
+    else PyErr_Format(PyExc_ValueError, "invalid surface tally: %s", alea_error_string(err));
+done:
+    PyMem_Free(mu_edges);
+    PyMem_Free(response);
+    return status;
+}
+
 static int tr_tally(alea_tally_plan_t* plan, PyObject* item) {
     if (!PyDict_Check(item)) {
         PyErr_SetString(PyExc_TypeError, "each tally must be a dict");
         return -1;
     }
     alea_tally_spec_t spec = {0};
-    int score = tr_name(item, "score", tr_scores, 6, 0);
-    int domain = tr_name(item, "domain", tr_domains, 3, 0);
+    int score = tr_name(item, "score", tr_scores, ALEA_TALLY_SURFACE_CURRENT + 1, 0);
+    int domain = tr_name(item, "domain", tr_domains, ALEA_TALLY_SURFACE + 1, 0);
     int particle = tr_name(item, "particle", tr_particles, 3, 2);
     if (score < 0 || domain < 0 || particle < 0) return -1;
     spec.score = (alea_tally_score_t)score;
     spec.domain = (alea_tally_domain_t)domain;
     spec.particle_mask = particle == 2 ? 0 : (1u << particle);
-    if (tr_vec3(item, "lower", spec.lower, domain == 2) < 0 ||
-        tr_vec3(item, "upper", spec.upper, domain == 2) < 0) return -1;
-    if (domain == 2) {
+    if ((score == ALEA_TALLY_SURFACE_CURRENT) != (domain == ALEA_TALLY_SURFACE)) {
+        PyErr_SetString(PyExc_ValueError, "surface_current score requires surface domain and vice versa");
+        return -1;
+    }
+    if (domain != ALEA_TALLY_SURFACE) {
+        static const char* const surface_only[] = {
+            "shape", "history", "mu_min", "mu_edges", "response", "mu_bin_count", NULL
+        };
+        if (tr_tally_forbid(item, surface_only) < 0 ||
+            tr_tally_surface_geometry(item, -1) < 0 ||
+            tr_vec3(item, "lower", spec.lower, domain == ALEA_TALLY_CARTESIAN_MESH) < 0 ||
+            tr_vec3(item, "upper", spec.upper, domain == ALEA_TALLY_CARTESIAN_MESH) < 0) return -1;
+    }
+    if (domain == ALEA_TALLY_CARTESIAN_MESH) {
         PyObject* dims = PyDict_GetItemString(item, "dimensions");
         if (!dims) { PyErr_SetString(PyExc_ValueError, "mesh requires dimensions"); return -1; }
         PyObject* seq = PySequence_Fast(dims, "dimensions must be a sequence");
@@ -753,36 +892,73 @@ static int tr_tally(alea_tally_plan_t* plan, PyObject* item) {
         if (value < -1 || value > INT_MAX) { PyErr_SetString(PyExc_ValueError, "invalid material_id"); return -1; }
         spec.material_id = (int)value;
     }
-    if (tr_uint(item, "reaction_mt", &n) < 0 || n > INT_MAX) goto bad_int;
-    spec.reaction_mt = (int)n; n = 0;
-    if (tr_uint(item, "nuclide_zaid", &n) < 0 || n > INT_MAX) goto bad_int;
-    spec.nuclide_zaid = (int)n;
-    PyObject* edges = PyDict_GetItemString(item, "energy_edges");
-    PyObject* seq = NULL;
+    if (domain != ALEA_TALLY_SURFACE) {
+        if (tr_uint(item, "reaction_mt", &n) < 0 || n > INT_MAX) goto bad_int;
+        spec.reaction_mt = (int)n; n = 0;
+        if (tr_uint(item, "nuclide_zaid", &n) < 0 || n > INT_MAX) goto bad_int;
+        spec.nuclide_zaid = (int)n;
+    }
     double* edge_data = NULL;
-    if (edges) {
-        seq = PySequence_Fast(edges, "energy_edges must be a sequence");
-        if (!seq) return -1;
-        Py_ssize_t len = PySequence_Fast_GET_SIZE(seq);
-        if (len < 2) { PyErr_SetString(PyExc_ValueError, "energy_edges needs at least two entries"); goto done; }
-        edge_data = PyMem_New(double, len);
-        if (!edge_data) { PyErr_NoMemory(); goto done; }
-        for (Py_ssize_t i = 0; i < len; ++i) {
-            edge_data[i] = PyFloat_AsDouble(PySequence_Fast_GET_ITEM(seq, i));
-            if (PyErr_Occurred()) goto done;
+    size_t edge_count = 0;
+    if (tr_tally_values(item, "energy_edges", &edge_data, &edge_count) < 0) return -1;
+    if (edge_data) {
+        if (edge_count < 2) {
+            PyMem_Free(edge_data);
+            PyErr_SetString(PyExc_ValueError, "energy_edges needs at least two entries");
+            return -1;
         }
         spec.energy_edges = edge_data;
-        spec.energy_group_count = (size_t)len - 1;
+        spec.energy_group_count = edge_count - 1;
     }
-    alea_error_t err = alea_tally_plan_add(plan, &spec, NULL);
-    if (err != ALEA_OK) PyErr_Format(PyExc_ValueError, "invalid tally: %s", alea_error_string(err));
-done:
+    int status = 0;
+    if (domain == ALEA_TALLY_SURFACE) {
+        status = tr_tally_surface(plan, &spec, item);
+    } else {
+        alea_error_t err = alea_tally_plan_add(plan, &spec, NULL);
+        if (err != ALEA_OK) {
+            PyErr_Format(PyExc_ValueError, "invalid tally: %s", alea_error_string(err));
+            status = -1;
+        }
+    }
     PyMem_Free(edge_data);
-    Py_XDECREF(seq);
-    return PyErr_Occurred() ? -1 : 0;
+    return status;
 bad_int:
     if (!PyErr_Occurred()) PyErr_SetString(PyExc_OverflowError, "tally integer exceeds int range");
     return -1;
+}
+
+static int tr_result_surface(PyObject* tally, const alea_tally_results_t* results,
+                             size_t index, size_t energy_group_count) {
+    alea_tally_surface_t s;
+    alea_error_t err = alea_tally_results_surface(results, index, &s);
+    if (err != ALEA_OK) {
+        PyErr_Format(PyExc_RuntimeError, "could not read surface tally: %s", alea_error_string(err));
+        return -1;
+    }
+    if (dict_set_new(tally, "shape", PyUnicode_FromString(tr_surface_shapes[s.shape])) < 0 ||
+        dict_set_new(tally, "history", PyUnicode_FromString(tr_surface_histories[s.history])) < 0 ||
+        dict_set_new(tally, "mu_min", PyFloat_FromDouble(s.mu_min)) < 0 ||
+        dict_set_new(tally, "mu_bin_count", PyLong_FromSize_t(s.mu_bin_count)) < 0 ||
+        dict_set_new(tally, "mu_edges", s.mu_edges ?
+            tr_floats(s.mu_edges, s.mu_bin_count + 1) : Py_NewRef(Py_None)) < 0 ||
+        dict_set_new(tally, "response", s.response ?
+            tr_floats(s.response, energy_group_count) : Py_NewRef(Py_None)) < 0) return -1;
+
+    if (s.shape == ALEA_TALLY_BOUNDARY)
+        return dict_set_new(tally, "surface_id", PyLong_FromLong(s.surface_id));
+    if (dict_set_new(tally, "center", Py_BuildValue("(ddd)",
+            s.center[0], s.center[1], s.center[2])) < 0 ||
+        dict_set_new(tally, "normal", Py_BuildValue("(ddd)",
+            s.normal[0], s.normal[1], s.normal[2])) < 0) return -1;
+    if (s.shape == ALEA_TALLY_DISK)
+        return dict_set_new(tally, "radius", PyFloat_FromDouble(s.radius));
+    if (s.shape == ALEA_TALLY_RECTANGLE) {
+        if (dict_set_new(tally, "axis_u", Py_BuildValue("(ddd)",
+                s.axis_u[0], s.axis_u[1], s.axis_u[2])) < 0 ||
+            dict_set_new(tally, "half_width", PyFloat_FromDouble(s.half_width)) < 0 ||
+            dict_set_new(tally, "half_height", PyFloat_FromDouble(s.half_height)) < 0) return -1;
+    }
+    return 0;
 }
 
 static PyObject* tr_result(const alea_transport_result_t* result) {
@@ -845,7 +1021,8 @@ static PyObject* tr_result(const alea_transport_result_t* result) {
             double h = (double)v.histories;
             mean_data[k] = v.sum[k] / h;
             double variance = h > 1 ? (v.sum_squared[k] - v.sum[k] * v.sum[k] / h) / (h - 1) : 0;
-            error_data[k] = sqrt(fmax(0.0, variance / h));
+            error_data[k] = v.domain == ALEA_TALLY_SURFACE && h == 1 ?
+                NAN : sqrt(fmax(0.0, variance / h));
         }
         if (dict_set_new(t, "mean", (PyObject*)means) < 0) {
             Py_DECREF(errors); Py_DECREF(t); goto fail;
@@ -853,7 +1030,11 @@ static PyObject* tr_result(const alea_transport_result_t* result) {
         if (dict_set_new(t, "standard_error", (PyObject*)errors) < 0) {
             Py_DECREF(t); goto fail;
         }
-        if (dict_set_new(t, "lower", Py_BuildValue("(ddd)",
+        if (v.domain == ALEA_TALLY_SURFACE) {
+            if (tr_result_surface(t, result->tallies, (size_t)i, v.energy_group_count) < 0) {
+                Py_DECREF(t); goto fail;
+            }
+        } else if (dict_set_new(t, "lower", Py_BuildValue("(ddd)",
                 v.lower[0], v.lower[1], v.lower[2])) < 0 ||
             dict_set_new(t, "upper", Py_BuildValue("(ddd)",
                 v.upper[0], v.upper[1], v.upper[2])) < 0 ||
