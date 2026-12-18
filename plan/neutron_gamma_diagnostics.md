@@ -380,6 +380,12 @@ Use common group data to isolate transport error. Then proceed in this order.
     benchmark this reduced variance by about 10× for collided neutrons
     and 21–30× for photons at fixed history count.
 
-Next, compare energy-resolved
-responses and isolate spatial, angular and energy discretization errors
-before moving to full-machine geometry and E-lite.
+35. D041e compares [energy-resolved secondary signals](d041e/README.md)
+    in both views using two 20-million-history runs. It separates
+    sampling errors from paired changes in scattering order. The
+    largest initial discrepancy did not persist in the repeat.
+
+Next, refine the spatial regions at fixed group structure and angular
+order using matched chord sets. Then isolate energy discretization
+and the remaining angular approximations before full-machine geometry
+and E-lite.

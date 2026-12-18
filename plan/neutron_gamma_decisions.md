@@ -3069,3 +3069,22 @@ one combined standard error in every view. Use next-event scores
 for the next spectral comparison while retaining crossing controls.
 Record both sampling uncertainty and discretization sensitivity
 before interpreting spectral differences.
+
+## D041e Compare secondary camera signals in matched energy bands
+
+2026-12-18 · Phase 6 · Follows D041d
+
+Use three arrival-energy bands per species and view. Exclude the
+uncollided 14.1 MeV line from the neutron comparison. Keep ordinary
+crossing controls, including that line, alongside the next-event
+estimates. Store moments per source history and band. Retain the
+broadband calculation for uncertainties on integrated totals.
+
+In the [spectral benchmark](d041e/README.md), compare continuous-energy
+Monte Carlo to D039d P9 neutrons and P4 photons. Estimate the sensitivity
+to scattering order using paired chord sets. Report sampling errors
+and order shifts separately. The largest initial difference, in the
+lower 10–14 MeV neutron band, fell from 2.00 to 0.40 combined standard
+errors in an independent 20-million-history Monte Carlo repeat. Keep
+both seeds. This result gives no basis to retune the group model.
+Check spatial refinement at fixed groups and angular order next.

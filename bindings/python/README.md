@@ -847,6 +847,26 @@ estimated variances. Both estimators use the same physical histories.
 Use either estimate for the collided contribution. Adding the two
 would double count it. See the [two-view comparison](../../plan/d041d/README.md).
 
+For the [energy-resolved comparison](../../plan/d041e/README.md), run
+from the repository root with the same ACE libraries.
+
+```sh
+python3 examples/python/camera_continuous.py /data/ace build/camera-spectrum \
+    --histories 20000000 --jobs 4 --seed 9411 --spectral
+python3 tests/reference/compare_camera_spectrum.py \
+    build/camera-spectrum/spectrum.csv > build/camera-spectrum/comparison.csv
+python3 tests/reference/plot_camera_spectrum.py \
+    build/camera-spectrum/comparison.csv build/camera-spectrum/spectrum.png
+```
+
+`--spectral` enables both estimators and writes `spectrum.csv` and
+`report.json`. Each rate is integrated over a half-open energy band in
+MeV. The comparison uses the collided next-event rows and the archived
+D039d Random Ray chord sets. The ordinary rows include the direct
+neutron peak separately. Use the broadband mode to estimate uncertainty
+on the sum of the bands because a history can score in multiple bands.
+Only the plotting step requires Matplotlib.
+
 Standalone primitives can be evaluated without creating a `System`:
 
 ```python

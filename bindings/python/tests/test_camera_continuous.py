@@ -19,6 +19,7 @@ import pyalea
 
 EXAMPLES = Path(__file__).resolve().parents[3] / "examples/python"
 EXAMPLE = EXAMPLES / "camera_continuous.py"
+SPECTRAL_EDGES = {"neutron": [.1, 10., 14., 14.2], "photon": [.1, .5, 2., 20.]}
 
 
 @pytest.fixture(scope="module")
@@ -103,6 +104,70 @@ def test_camera_surface_scoring(camera, tmp_path, particle, energy, mu, y, z, ac
     if next_event:
         assert [tally["estimator"] for tally in result["tallies"]] == (
             ["crossing"] * 8 + ["next_event"] * 4)
+
+
+@pytest.mark.parametrize("particle", ["neutron", "photon"])
+@pytest.mark.parametrize(("view", "height"), [(0, .45), (1, -.45)])
+def test_spectral_energy_edges_in_void(camera, tmp_path, particle, view, height):
+    path = tmp_path / "xsdir"
+    path.write_text("directory\n1001.80c 1.0 dummy.ace 0 1 1 1 0 0 2.5301e-8\n")
+    xsdir = pyalea.XsDir(str(path))
+    system = pyalea.load_mcnp_string("Void camera\n1 0 -1\n99 0 1 imp:n=0 imp:p=0\n\n1 so 8\n")
+    config = dict(histories=3, coupled=True, tallies=camera["camera_tallies"](spectral=True))
+    source = dict(particle=particle, space=dict(type="point", position=[6.6, 0, height]),
+                  angle=dict(type="monodirectional", direction=[1., 0., 0.]))
+    accepted = [4 * view, 4 * view + 1] if particle == "neutron" else [4 * view + 3]
+    for i, edge in enumerate(SPECTRAL_EDGES[particle]):
+        for energy, bin_index in ((math.nextafter(edge, 0.), i - 1), (edge, i)):
+            result = pyalea.transport_run(system, xsdir, dict(config, source=dict(source, energy=energy)))
+            assert result["collisions"] == result["photon_collisions"] == 0
+            expected = np.zeros((12, 3))
+            if 0 <= bin_index < 3:
+                expected[accepted, bin_index] = 3
+            for key in ("sum", "sum_squared"):
+                np.testing.assert_array_equal([tally[key] for tally in result["tallies"]], expected)
+
+
+def test_spectral_replays_broadband_transport(camera, tmp_path):
+    # Use the photoatomic table from tests/integration/test_next_event.c.
+    # Its neutron table lacks the neutron-emission capability required by Python.
+    photon = (
+        "1000.31p 1.0 0.0 01/01/26\nsynthetic photon slab\n" + "0 0.0 0 0.0 0 0.0 0 0.0\n" * 4
+        + "167 1 2 6 0 0 0 0\n0 0 0 0 0 0 0 0\n"
+        "1 11 32 142 166 0 0 0\n0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0\n"
+    )
+    xss = [math.log(.001), math.log(20.), *([0.] * 8), *range(21), *range(55), *range(55),
+           .02, .02, .12, .12, .12, .12, .2, 1, 2, 3, 4, 5,
+           0, .3, 1, 2, 3, 4, 0, .015, .09, .10, .11, .115, .5, .5]
+    photon += "".join(" ".join(map(str, xss[i:i + 4])) + "\n" for i in range(0, len(xss), 4))
+    (tmp_path / "photon.ace").write_text(photon)
+    path = tmp_path / "xsdir"
+    path.write_text("directory\n1000.31p 1.0 photon.ace 0 1 1 167 0 0 0\n")
+    xsdir = pyalea.XsDir(path.as_posix())
+    system = pyalea.load_mcnp_string(
+        "Test slab\n1 1 .35 -1 imp:n=1 imp:p=1\n2 0 1 -2 imp:n=1 imp:p=1\n"
+        "99 0 2 imp:n=0 imp:p=0\n\n1 rpp 5.5 6.6 -1 1 -1 1\n2 so 8\n\nm1 1001 1\n")
+    source = dict(particle="photon", energy=2.1, space=dict(type="point", position=[6.2, 0, .45]),
+                  angle=dict(type="monodirectional", direction=[1., 0., 0.]))
+
+    def run(offset, count, spectral):
+        return pyalea.transport_run(system, xsdir, dict(
+            seed=77351, history_offset=offset, histories=count, source=source,
+            tallies=camera["camera_tallies"](next_event=True, spectral=spectral)))
+
+    broadband = run(401, 2048, False)
+    spectral = run(401, 2048, True)
+    np.testing.assert_equal({k: v for k, v in spectral.items() if k != "tallies"},
+                            {k: v for k, v in broadband.items() if k != "tallies"})
+    assert spectral["photon_collisions"] > 0
+    for wide, bands in zip(broadband["tallies"], spectral["tallies"], strict=True):
+        assert math.fsum(bands["sum"]) == pytest.approx(wide["sum"][0], rel=2e-14, abs=0.)
+    assert np.count_nonzero(spectral["tallies"][3]["sum"]) >= 2
+    assert spectral["tallies"][9]["sum"].sum() > 0
+    first, second = run(401, 777, True), run(1178, 1271, True)
+    for whole, a, b in zip(spectral["tallies"], first["tallies"], second["tallies"], strict=True):
+        for key in ("sum", "sum_squared"):
+            np.testing.assert_allclose(whole[key], a[key] + b[key], rtol=2e-14, atol=0.)
 
 
 def test_pool_history_moments(camera):
@@ -295,6 +360,77 @@ def test_cli_and_chunk_completion(camera, tmp_path, monkeypatch, bias_args, expe
         with pytest.raises(RuntimeError, match="unexpected surface tally estimator"):
             camera["run_chunk"](tmp_path, provenance["material_metadata"], provenance["mcnp_deck"],
                                 12, (6, 4), source=expected_source, next_event=True)
+
+
+def test_spectral_cli_and_pooled_moments(camera, tmp_path, monkeypatch):
+    broadband = camera["camera_tallies"](next_event=True)
+    expected_tallies = [dict(tally, energy_edges=SPECTRAL_EDGES[tally["particle"]],
+                             response=[1.] * 3) for tally in broadband]
+    scores = np.zeros((5, 12, 3))
+    scores[0, :, :] = np.arange(36).reshape(12, 3) / 4
+    scores[3, :, 1:] = 1.
+    xsdir = object()
+
+    @contextmanager
+    def camera_xsdir(root, metadata):
+        assert root == tmp_path
+        yield xsdir
+
+    def transport(system, data, config):
+        assert data is xsdir
+        assert config["source"] == camera["SOURCE"]
+        assert config["coupled"] is True
+        assert config["seed"] == 12
+        assert config["tallies"] == expected_tallies
+        offset, count = config["history_offset"], config["histories"]
+        batch = scores[offset:offset + count]
+        return dict(histories=count, tallies=[
+            dict(histories=count, bin_count=3, sum=values.sum(axis=0),
+                 sum_squared=(values**2).sum(axis=0), estimator=tally.get("estimator", "crossing"))
+            for tally, values in zip(expected_tallies, batch.transpose(1, 0, 2), strict=True)
+        ])
+
+    monkeypatch.setitem(sys.modules, "camera_ace", SimpleNamespace(camera_xsdir=camera_xsdir))
+    monkeypatch.setattr(pyalea, "transport_run", transport)
+    output = tmp_path / "output"
+    monkeypatch.setattr(sys, "argv", [str(EXAMPLE), str(tmp_path), str(output),
+                                     "--histories", "5", "--seed", "12", "--spectral"])
+    camera["main"]()
+    assert {path.name for path in output.iterdir()} == {"report.json", "spectrum.csv"}
+    report = json.loads((output / "report.json").read_text())
+    assert not {"rates", "next_event", "next_event_uncertainty"}.intersection(report)
+    provenance = report["provenance"]
+    assert provenance["next_event"] is provenance["spectral"] is True
+    assert provenance["tallies"] == expected_tallies
+    assert provenance["source"]["emission_per_s"] == 1e6
+    assert report["histories_requested"] == report["histories_completed"] == 5
+    spectrum = report["spectrum"]
+    assert len(spectrum) == 36
+    for i, (tally, values) in enumerate(zip(expected_tallies, scores.transpose(1, 0, 2), strict=True)):
+        view = "upper" if tally["center"][2] > 0 else "lower"
+        edges = tally["energy_edges"]
+        for j, samples in enumerate(values.T):
+            row = spectrum[3 * i + j]
+            assert row == dict(
+                view=view, species=tally["particle"], history=tally["history"],
+                estimator=tally.get("estimator", "crossing"), energy_min_mev=edges[j],
+                energy_max_mev=edges[j + 1], sum=samples.sum(), sum_squared=(samples**2).sum(),
+                counts_per_s=pytest.approx(1e6 * samples.mean()),
+                standard_error_per_s=(pytest.approx(1e6 * samples.std(ddof=1) / math.sqrt(5))
+                                      if samples.any() else None))
+
+    with (output / "spectrum.csv").open(newline="") as stream:
+        reader = csv.DictReader(stream)
+        assert reader.fieldnames == ["view", "species", "history", "estimator", "energy_min_mev",
+                                     "energy_max_mev", "sum", "sum_squared", "counts_per_s",
+                                     "standard_error_per_s"]
+        assert list(reader) == [{key: "" if value is None else str(value) for key, value in row.items()}
+                                for row in spectrum]
+
+    chunks = [camera["run_chunk"](tmp_path, provenance["material_metadata"], provenance["mcnp_deck"],
+                                 12, chunk, spectral=True)
+              for chunk in camera["history_chunks"](5, 2)]
+    assert camera["pool_rates"](chunks, 5, spectral=True) == spectrum
 
 
 @pytest.mark.parametrize(("args", "message", "code"), [
